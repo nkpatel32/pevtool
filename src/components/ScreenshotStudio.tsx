@@ -22,7 +22,6 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
-  Upload,
   X,
 } from "lucide-react";
 import SlideComposer, {
@@ -400,7 +399,7 @@ export default function ScreenshotStudio() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `lightroom_clean_${Date.now()}.zip`;
+      a.download = `pev_clean_${Date.now()}.zip`;
       a.click();
       URL.revokeObjectURL(url);
     } finally {
@@ -493,15 +492,17 @@ export default function ScreenshotStudio() {
       <header className="border-b border-zinc-800/80 bg-[#111318]/90 backdrop-blur shrink-0 z-30">
         <div className="max-w-[1600px] mx-auto px-4 h-14 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-sky-500 to-blue-600 flex items-center justify-center shadow-lg shadow-sky-500/20">
-              <Crop className="w-5 h-5 text-white" />
-            </div>
+            <img
+              src="/logo.png"
+              alt="Photo Editing Vibes"
+              className="w-9 h-9 rounded-full object-cover ring-1 ring-amber-400/50 shadow-lg"
+            />
             <div>
               <h1 className="text-base font-semibold tracking-tight text-white">
-                Lightroom Screenshot Cleaner
+                Photo Editing Vibes
               </h1>
               <p className="text-xs text-zinc-400 hidden sm:block">
-                Auto-remove status bars, Lightroom toolbars &amp; navigation bars
+                Auto-remove status bars, editor toolbars &amp; navigation bars
               </p>
             </div>
           </div>
@@ -613,11 +614,13 @@ export default function ScreenshotStudio() {
                 : "border-zinc-800 bg-[#12141a] hover:border-zinc-700 hover:bg-[#151821]"
             }`}
           >
-            <div className="w-16 h-16 rounded-2xl bg-zinc-800/90 border border-zinc-700/70 flex items-center justify-center mb-5 shadow-xl">
-              <Upload className="w-7 h-7 text-sky-400" />
-            </div>
+            <img
+              src="/logo.png"
+              alt="Photo Editing Vibes"
+              className="w-20 h-20 rounded-full object-cover mb-5 ring-2 ring-amber-400/40 shadow-xl"
+            />
             <h2 className="text-xl font-semibold text-white mb-2">
-              Upload Lightroom Mobile Screenshots
+              Upload Mobile Screenshots
             </h2>
             <p className="text-sm text-zinc-400 max-w-md mb-6">
               Drag &amp; drop one or multiple screenshots here, click to browse, or press{" "}
@@ -634,7 +637,7 @@ export default function ScreenshotStudio() {
               </span>
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-zinc-900 border border-zinc-800">
                 <Crop className="w-3.5 h-3.5 text-emerald-400" />
-                Removes Lightroom UI toolbars
+                Removes editor UI toolbars
               </span>
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-zinc-900 border border-zinc-800">
                 <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
@@ -924,10 +927,10 @@ export default function ScreenshotStudio() {
                       >
                         <div className="text-xs font-semibold flex items-center gap-1.5">
                           <Sparkles className="w-3.5 h-3.5 text-sky-400" />
-                          Smart Auto-Detect (Lightroom)
+                          Smart Auto-Detect (Photo)
                         </div>
                         <div className="text-[11px] text-zinc-400 mt-0.5">
-                          Removes notification bar, Lightroom toolbars, nav bar &amp; dark borders
+                          Removes notification bar, editor toolbars, nav bar &amp; dark borders
                         </div>
                       </button>
 
@@ -941,7 +944,7 @@ export default function ScreenshotStudio() {
                       >
                         <div className="text-xs font-semibold flex items-center gap-1.5">
                           <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
-                          Lightroom Panel (Sliders)
+                          Editor Panel (Sliders)
                         </div>
                         <div className="text-[11px] text-zinc-400 mt-0.5">
                           Crops only the Hue/Saturation/Exposure adjustment panel

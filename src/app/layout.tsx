@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Lightroom Screenshot Cleaner",
+  title: "Photo Editing Vibes — Image & Slide Studio",
   description:
-    "Automatically remove top notification bars, Lightroom toolbars, and bottom navigation bars from mobile screenshots.",
+    "Automatically remove top notification bars, editor toolbars, and bottom navigation bars from mobile screenshots, and compose carousel slides.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

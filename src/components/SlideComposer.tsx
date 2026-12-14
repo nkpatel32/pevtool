@@ -498,7 +498,7 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
 
     // Load Google Fonts + saved custom fonts in the browser
     useEffect(() => {
-      const id = "lightroom-google-fonts";
+      const id = "pev-google-fonts";
       if (!document.getElementById(id)) {
         const link = document.createElement("link");
         link.id = id;
@@ -1220,7 +1220,7 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
         if (!dataUrl) return;
         const a = document.createElement("a");
         a.href = dataUrl;
-        a.download = `lightroom_slide_${safeSlideIdx + 1}.${fmt}`;
+        a.download = `pev_slide_${safeSlideIdx + 1}.${fmt}`;
         a.click();
       } finally {
         setIsExporting(false);
@@ -1245,7 +1245,7 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `lightroom_carousel_${slides.length}_slides.zip`;
+        a.download = `pev_carousel_${slides.length}_slides.zip`;
         a.click();
         URL.revokeObjectURL(url);
       } finally {
