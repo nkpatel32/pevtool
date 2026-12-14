@@ -4,12 +4,26 @@ import { CropBox, CropMode, detectPhotoCrop } from "@/lib/cropDetector";
 
 type OutputFormat = "png" | "jpeg" | "webp";
 
+const MAX_FILE_BYTES = 15 * 1024 * 1024; // 15 MB
+const MAX_INPUT_PIXELS = 40_000_000; // 40 MP (blocks decompression bombs)
+const ALLOWED_INPUT_FORMATS = new Set(["png", "jpeg", "webp", "heif", "avif"]);
+
 function clampCrop(crop: CropBox, maxW: number, maxH: number): CropBox {
-  const left = Math.max(0, Math.min(maxW - 1, Math.round(crop.left)));
-  const top = Math.max(0, Math.min(maxH - 1, Math.round(crop.top)));
-  const width = Math.max(1, Math.min(maxW - left, Math.round(crop.width)));
-  const height = Math.max(1, Math.min(maxH - top, Math.round(crop.height)));
+  const rawLeft = Number.isFinite(crop.left) ? crop.left : 0;
+  const rawTop = Number.isFinite(crop.top) ? crop.top : 0;
+  const rawWidth = Number.isFinite(crop.width) ? crop.width : maxW;
+  const rawHeight = Number.isFinite(crop.height) ? crop.height : maxH;
+
+  const left = Math.max(0, Math.min(maxW - 1, Math.round(rawLeft)));
+  const top = Math.max(0, Math.min(maxH - 1, Math.round(rawTop)));
+  const width = Math.max(1, Math.min(maxW - left, Math.round(rawWidth)));
+  const height = Math.max(1, Math.min(maxH - top, Math.round(rawHeight)));
   return { left, top, width, height };
+}
+
+function sanitizeFilename(name: string): string {
+  const base = name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_");
+  return base.slice(0, 64) || "screenshot";
 }
 
 export async function POST(request: NextRequest) {
@@ -21,6 +35,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: "No image file provided." },
         { status: 400 }
+      );
+    }
+
+    if (file.size > MAX_FILE_BYTES) {
+      return NextResponse.json(
+        { error: "File too large. Maximum allowed size is 15 MB." },
+        { status: 413 }
       );
     }
 
@@ -42,12 +63,20 @@ export async function POST(request: NextRequest) {
     const arrayBuffer = await file.arrayBuffer();
     const inputBuffer = Buffer.from(arrayBuffer);
 
-    const baseImage = sharp(inputBuffer, { sequentialRead: true }).rotate();
+    const baseImage = sharp(inputBuffer, {
+      sequentialRead: true,
+      limitInputPixels: MAX_INPUT_PIXELS,
+    }).rotate();
     const meta = await baseImage.metadata();
     const origWidth = meta.width ?? 0;
     const origHeight = meta.height ?? 0;
 
-    if (origWidth < 1 || origHeight < 1) {
+    if (
+      !meta.format ||
+      !ALLOWED_INPUT_FORMATS.has(meta.format) ||
+      origWidth < 1 ||
+      origHeight < 1
+    ) {
       return NextResponse.json(
         { error: "Unsupported or corrupted image file." },
         { status: 400 }
@@ -59,7 +88,21 @@ export async function POST(request: NextRequest) {
 
     const manualCropStr = formData.get("crop")?.toString();
     if (mode === "manual" && manualCropStr) {
-      const parsed = JSON.parse(manualCropStr) as CropBox;
+      let parsed: CropBox;
+      try {
+        parsed = JSON.parse(manualCropStr) as CropBox;
+      } catch {
+        return NextResponse.json(
+          { error: "Invalid crop coordinates." },
+          { status: 400 }
+        );
+      }
+      if (!parsed || typeof parsed !== "object") {
+        return NextResponse.json(
+          { error: "Invalid crop coordinates." },
+          { status: 400 }
+        );
+      }
       finalCrop = clampCrop(parsed, origWidth, origHeight);
     } else {
       const detected = await detectPhotoCrop(
@@ -71,7 +114,10 @@ export async function POST(request: NextRequest) {
       confidence = detected.confidence;
     }
 
-    let pipeline = sharp(inputBuffer, { sequentialRead: true })
+    let pipeline = sharp(inputBuffer, {
+      sequentialRead: true,
+      limitInputPixels: MAX_INPUT_PIXELS,
+    })
       .rotate()
       .extract({
         left: finalCrop.left,
@@ -91,7 +137,7 @@ export async function POST(request: NextRequest) {
     const outputBuffer = await pipeline.toBuffer();
 
     if (responseType === "binary") {
-      const baseName = file.name.replace(/\.[^.]+$/, "");
+      const baseName = sanitizeFilename(file.name);
       const mimeType =
         format === "jpeg"
           ? "image/jpeg"
@@ -104,6 +150,7 @@ export async function POST(request: NextRequest) {
         headers: {
           "Content-Type": mimeType,
           "Content-Disposition": `attachment; filename="${baseName}_clean.${format}"`,
+          "X-Content-Type-Options": "nosniff",
         },
       });
     }
@@ -130,12 +177,7 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     console.error("Image processing error:", err);
     return NextResponse.json(
-      {
-        error:
-          err instanceof Error
-            ? err.message
-            : "Failed to process screenshot.",
-      },
+      { error: "Failed to process screenshot." },
       { status: 500 }
     );
   }
