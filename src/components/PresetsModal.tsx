@@ -106,8 +106,8 @@ export default function PresetsModal({
       setPresetName("");
       setSuccessMsg(
         includePhotos
-          ? "Saved full project + photos to Supabase!"
-          : "Saved reusable template preset to Supabase!"
+          ? "Saved full project and photos!"
+          : "Saved reusable template preset!"
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save preset");
@@ -139,10 +139,10 @@ export default function PresetsModal({
             <Cloud className="w-5 h-5 text-sky-400" />
             <div>
               <h2 className="text-sm font-semibold text-white">
-                Cloud Presets (Supabase)
+                Saved Presets
               </h2>
               <p className="text-[11px] text-zinc-400">
-                Save your Crop + Grid + Slide Composer workflow &amp; photos
+                Save and load your Crop, Grid &amp; Slide Composer presets
               </p>
             </div>
           </div>
@@ -156,35 +156,8 @@ export default function PresetsModal({
 
         <div className="p-5 overflow-y-auto flex flex-col gap-5">
           {!configured ? (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200 flex flex-col gap-2">
-              <p className="font-semibold text-amber-300">
-                Supabase Setup Required (Free Tier)
-              </p>
-              <ol className="list-decimal list-inside space-y-1 text-zinc-300">
-                <li>
-                  Create a free project at{" "}
-                  <span className="text-sky-400">supabase.com</span>.
-                </li>
-                <li>
-                  Open <strong>SQL Editor</strong> and run{" "}
-                  <code className="px-1.5 py-0.5 rounded bg-zinc-900 text-amber-300">
-                    supabase/schema.sql
-                  </code>{" "}
-                  from your repo.
-                </li>
-                <li>
-                  Add{" "}
-                  <code className="px-1 py-0.5 rounded bg-zinc-900">
-                    NEXT_PUBLIC_SUPABASE_URL
-                  </code>{" "}
-                  and{" "}
-                  <code className="px-1 py-0.5 rounded bg-zinc-900">
-                    NEXT_PUBLIC_SUPABASE_ANON_KEY
-                  </code>{" "}
-                  to <code className="px-1 py-0.5 rounded bg-zinc-900">.env.local</code>{" "}
-                  (and Vercel Environment Variables).
-                </li>
-              </ol>
+            <div className="py-10 text-center text-xs text-zinc-400 border border-dashed border-zinc-800 rounded-xl">
+              Presets service is currently unavailable.
             </div>
           ) : (
             <>

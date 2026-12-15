@@ -540,7 +540,7 @@ export default function ScreenshotStudio() {
             <button
               onClick={() => setPresetsOpen(true)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 transition cursor-pointer"
-              title="Save or load Cloud Presets (Supabase)"
+              title="Save or load Presets"
             >
               <Cloud className="w-3.5 h-3.5 text-sky-400" />
               Presets
