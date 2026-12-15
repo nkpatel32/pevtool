@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardPaste,
+  Cloud,
   Copy,
   Crop,
   Download,
@@ -28,6 +29,8 @@ import SlideComposer, {
   ComposerInputImage,
   SlideComposerHandle,
 } from "./SlideComposer";
+import PresetsModal from "./PresetsModal";
+import { PresetRecord } from "@/lib/supabasePresets";
 
 type CropMode = "auto" | "panel" | "bars-only" | "manual";
 type OutputFormat = "png" | "jpeg" | "webp";
@@ -91,6 +94,7 @@ export default function ScreenshotStudio() {
   const [isZipping, setIsZipping] = useState(false);
   const [copiedCrop, setCopiedCrop] = useState<CropBox | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [presetsOpen, setPresetsOpen] = useState(false);
 
   const composerRef = useRef<SlideComposerHandle>(null);
 
@@ -533,6 +537,14 @@ export default function ScreenshotStudio() {
           </div>
 
           <div className="flex items-center gap-2.5">
+            <button
+              onClick={() => setPresetsOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 transition cursor-pointer"
+              title="Save or load Cloud Presets (Supabase)"
+            >
+              <Cloud className="w-3.5 h-3.5 text-sky-400" />
+              Presets
+            </button>
             {appTab === "crop" && items.length > 0 && (
               <>
                 <button
@@ -1305,6 +1317,45 @@ export default function ScreenshotStudio() {
           </div>
         </div>
       )}
+      <PresetsModal
+        open={presetsOpen}
+        onClose={() => setPresetsOpen(false)}
+        getCropConfig={() => ({
+          mode: selectedItem?.mode ?? defaultMode,
+          format,
+          quality,
+          copiedCrop,
+        })}
+        getComposerConfig={() =>
+          composerRef.current?.exportPresetState() ?? null
+        }
+        getThumbnail={async () =>
+          (await composerRef.current?.renderThumbnail()) ?? null
+        }
+        onLoadPreset={(preset: PresetRecord) => {
+          if (preset.crop_config) {
+            const nextFmt =
+              preset.crop_config.format === "jpeg" ||
+              preset.crop_config.format === "webp"
+                ? preset.crop_config.format
+                : "png";
+            setFormat(nextFmt);
+            if (preset.crop_config.quality) {
+              setQuality(preset.crop_config.quality);
+            }
+            if (preset.crop_config.copiedCrop) {
+              setCopiedCrop(preset.crop_config.copiedCrop);
+            }
+          }
+          if (preset.composer_config) {
+            composerRef.current?.applyPresetState(
+              preset.composer_config,
+              preset.include_photos
+            );
+            setAppTab("compose");
+          }
+        }}
+      />
     </div>
   );
 }

@@ -52,6 +52,10 @@ import {
   persistCustomFonts,
   registerCustomFontFace,
 } from "@/lib/fontLibrary";
+import {
+  SavedComposerConfig,
+  SavedComposerSlide,
+} from "@/lib/supabasePresets";
 
 export interface ComposerInputImage {
   id: string;
@@ -132,6 +136,12 @@ interface CopiedPhotoStyle {
 export interface SlideComposerHandle {
   loadCroppedImages: (images: ComposerInputImage[]) => void;
   setCopiedSize: (size: { width: number; height: number }) => void;
+  exportPresetState: () => SavedComposerConfig;
+  renderThumbnail: () => Promise<string | null>;
+  applyPresetState: (
+    preset: SavedComposerConfig,
+    includePhotos: boolean
+  ) => void;
 }
 
 let layerUidCounter = 1;
@@ -740,8 +750,106 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
         setCopiedSize(size: { width: number; height: number }) {
           setCopiedSize(size);
         },
+        exportPresetState(): SavedComposerConfig {
+          return {
+            aspect,
+            gridMode,
+            gridGap,
+            gridTopOffset,
+            globalBorderWidth,
+            globalBorderColor,
+            globalBorderRadius,
+            slides: slides.map((s) => ({
+              id: s.id,
+              bgColor: s.bgColor,
+              bgImageSrc: s.bgImageSrc,
+              bgBlur: s.bgBlur,
+              bgDim: s.bgDim,
+              layers: s.layers.map((l) => ({ ...l })),
+            })),
+          };
+        },
+        async renderThumbnail(): Promise<string | null> {
+          if (!slides[0] || slides[0].layers.length === 0) return null;
+          return renderSlideToDataUrl(
+            slides[0],
+            { w: 360, h: Math.round(360 * (canvasSize.h / canvasSize.w)) },
+            "jpeg",
+            customFonts
+          );
+        },
+        applyPresetState(preset: SavedComposerConfig, includePhotos: boolean) {
+          setAspect(preset.aspect ?? "4:5");
+          setGridMode(preset.gridMode ?? "smart");
+          setGridGap(preset.gridGap ?? 24);
+          setGridTopOffset(preset.gridTopOffset ?? 240);
+          setGlobalBorderWidth(preset.globalBorderWidth ?? 4);
+          setGlobalBorderColor(preset.globalBorderColor ?? "#ffffff");
+          setGlobalBorderRadius(preset.globalBorderRadius ?? 18);
+
+          const presetSlides: SavedComposerSlide[] = preset.slides ?? [];
+          if (presetSlides.length === 0) return;
+
+          if (includePhotos) {
+            const restored: SlideData[] = presetSlides.map((s) => ({
+              id: s.id || nextUid("slide"),
+              bgColor: s.bgColor ?? "#121417",
+              bgImageSrc: s.bgImageSrc ?? null,
+              bgBlur: s.bgBlur ?? 24,
+              bgDim: s.bgDim ?? 45,
+              layers: (s.layers ?? []) as unknown as CanvasLayer[],
+            }));
+            commitSlides(() => restored);
+            setActiveSlideIdx(0);
+            setSelectedIds([]);
+          } else {
+            // Template-only: keep existing images on current slides, apply border/corner/bg & overlay text/icons
+            const tpl0 = presetSlides[0];
+            commitSlides((prev) =>
+              prev.map((slide, idx) => {
+                const tpl = presetSlides[idx] ?? tpl0;
+                const existingImgs = slide.layers
+                  .filter((l): l is ImageLayer => l.type === "image")
+                  .map((img) => ({
+                    ...img,
+                    borderWidth: preset.globalBorderWidth ?? img.borderWidth,
+                    borderColor: preset.globalBorderColor ?? img.borderColor,
+                    borderRadius: preset.globalBorderRadius ?? img.borderRadius,
+                  }));
+                const templateOverlays = (tpl.layers ?? [])
+                  .filter((l) => l.type !== "image")
+                  .map((l) => ({
+                    ...(l as unknown as CanvasLayer),
+                    id: nextUid(String(l.type ?? "layer")),
+                  }));
+                return {
+                  ...slide,
+                  bgColor: tpl.bgColor ?? slide.bgColor,
+                  bgBlur: tpl.bgBlur ?? slide.bgBlur,
+                  bgDim: tpl.bgDim ?? slide.bgDim,
+                  layers: [...existingImgs, ...templateOverlays],
+                };
+              })
+            );
+          }
+        },
       }),
-      [buildSlidesFromImages]
+      [
+        aspect,
+        buildSlidesFromImages,
+        canvasSize.h,
+        canvasSize.w,
+        commitSlides,
+        customFonts,
+        globalBorderColor,
+        globalBorderRadius,
+        globalBorderWidth,
+        gridGap,
+        gridMode,
+        gridTopOffset,
+        setSelectedIds,
+        slides,
+      ]
     );
 
     const applyGridToCurrentSlide = (
