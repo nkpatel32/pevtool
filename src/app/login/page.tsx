@@ -2,10 +2,8 @@
 /* eslint-disable @next/next/no-img-element */
 
 import React, { useEffect, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  ArrowLeft,
   Eye,
   EyeOff,
   Loader2,
@@ -214,16 +212,6 @@ export default function LoginPage() {
                   : "Create Account"}
             </button>
           </form>
-
-          <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-center">
-            <Link
-              href="/"
-              className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white transition"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Back to Studio
-            </Link>
-          </div>
         </div>
       </div>
     </div>

@@ -3,6 +3,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import JSZip from "jszip";
 import {
   ArrowRight,
@@ -102,21 +103,42 @@ export default function ScreenshotStudio() {
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [draggedItemId, setDraggedItemId] = useState<string | null>(null);
   const [dragOverItemId, setDragOverItemId] = useState<string | null>(null);
+  const router = useRouter();
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const accessTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured()) {
+      Promise.resolve().then(() => setAuthChecked(true));
+      return;
+    }
     const supabase = getSupabaseClient();
     supabase.auth.getSession().then(({ data }) => {
-      setUserEmail(data.session?.user?.email ?? null);
+      if (!data.session) {
+        router.replace("/login");
+        return;
+      }
+      accessTokenRef.current = data.session.access_token;
+      setUserEmail(data.session.user?.email ?? null);
+      setAuthChecked(true);
     });
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUserEmail(session?.user?.email ?? null);
+      if (!session) {
+        accessTokenRef.current = null;
+        setUserEmail(null);
+        setAuthChecked(false);
+        router.replace("/login");
+        return;
+      }
+      accessTokenRef.current = session.access_token;
+      setUserEmail(session.user?.email ?? null);
+      setAuthChecked(true);
     });
     return () => subscription.unsubscribe();
-  }, []);
+  }, [router]);
 
   const composerRef = useRef<SlideComposerHandle>(null);
 
@@ -170,6 +192,9 @@ export default function ScreenshotStudio() {
 
         const res = await fetch("/api/process", {
           method: "POST",
+          headers: accessTokenRef.current
+            ? { Authorization: `Bearer ${accessTokenRef.current}` }
+            : undefined,
           body: fd,
         });
 
@@ -527,6 +552,22 @@ export default function ScreenshotStudio() {
     selectedItem?.crop && selectedItem.originalWidth > 0
       ? selectedItem.originalWidth - (selectedItem.crop.left + selectedItem.crop.width)
       : 0;
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[#0c0d10] text-zinc-100 flex flex-col items-center justify-center gap-4">
+        <img
+          src="/logo.png"
+          alt="Photo Editing Vibes"
+          className="w-16 h-16 rounded-full object-cover ring-2 ring-amber-400/50 shadow-xl"
+        />
+        <div className="flex items-center gap-2 text-sm text-zinc-300">
+          <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+          <span>Checking session...</span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen lg:h-screen bg-[#0c0d10] text-zinc-100 flex flex-col lg:overflow-hidden">

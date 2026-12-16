@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import sharp from "sharp";
+import { createClient } from "@supabase/supabase-js";
 import { CropBox, CropMode, detectPhotoCrop } from "@/lib/cropDetector";
 
 type OutputFormat = "png" | "jpeg" | "webp";
@@ -28,6 +29,30 @@ function sanitizeFilename(name: string): string {
 
 export async function POST(request: NextRequest) {
   try {
+    const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const sbKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (sbUrl && sbKey) {
+      const authHeader = request.headers.get("authorization") ?? "";
+      const token = authHeader.startsWith("Bearer ")
+        ? authHeader.slice(7).trim()
+        : "";
+      if (!token) {
+        return NextResponse.json(
+          { error: "Authentication required." },
+          { status: 401 }
+        );
+      }
+      const supabase = createClient(sbUrl, sbKey);
+      const { data: userData, error: authError } =
+        await supabase.auth.getUser(token);
+      if (authError || !userData.user) {
+        return NextResponse.json(
+          { error: "Invalid or expired session." },
+          { status: 401 }
+        );
+      }
+    }
+
     const formData = await request.formData();
     const file = formData.get("file");
 
