@@ -26,6 +26,7 @@ import {
   Layers,
   LayoutGrid,
   Loader2,
+  Magnet,
   Maximize2,
   MessageCircle,
   Plus,
@@ -483,6 +484,11 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
       setSelectedIds(id ? [id] : []);
     }, []);
     const [isExporting, setIsExporting] = useState(false);
+    const [magneticSync, setMagneticSync] = useState(true);
+    const [snapGuides, setSnapGuides] = useState<{ v: number[]; h: number[] }>({
+      v: [],
+      h: [],
+    });
     const [extractingId, setExtractingId] = useState<string | null>(null);
     const [customFonts, setCustomFonts] = useState<CustomFontRecord[]>([]);
     const [fullscreenUrl, setFullscreenUrl] = useState<string | null>(null);
@@ -504,6 +510,10 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
       origW: number;
       origH: number;
       origPositions: Record<string, { x: number; y: number }>;
+      origImageSizes: Record<
+        string,
+        { x: number; y: number; width: number; height: number }
+      >;
     } | null>(null);
 
     // Load Google Fonts + saved custom fonts in the browser
@@ -1016,31 +1026,213 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
 
         const dx = ((e.clientX - st.startClientX) / rect.width) * canvasSize.w;
         const dy = ((e.clientY - st.startClientY) / rect.height) * canvasSize.h;
+        const useMagnet = magneticSync && !e.altKey;
+
+        if (st.mode === "move") {
+          let finalDx = dx;
+          let finalDy = dy;
+          const vGuides: number[] = [];
+          const hGuides: number[] = [];
+
+          if (useMagnet) {
+            const primaryOrig = st.origPositions[st.id];
+            const primaryLayer = currentSlide.layers.find((l) => l.id === st.id);
+            if (primaryOrig && primaryLayer) {
+              const pW =
+                primaryLayer.type === "image"
+                  ? primaryLayer.width
+                  : primaryLayer.type === "text"
+                    ? primaryLayer.maxWidth
+                    : primaryLayer.size;
+              const pH =
+                primaryLayer.type === "image"
+                  ? primaryLayer.height
+                  : primaryLayer.type === "text"
+                    ? primaryLayer.fontSize * 1.2
+                    : primaryLayer.size;
+
+              const curLeft = primaryOrig.x + dx;
+              const curCenterX = curLeft + pW / 2;
+              const curRight = curLeft + pW;
+
+              const curTop = primaryOrig.y + dy;
+              const curCenterY = curTop + pH / 2;
+              const curBottom = curTop + pH;
+
+              const xTargets = [canvasSize.w / 2, 56, canvasSize.w - 56];
+              const yTargets = [canvasSize.h / 2, 56, canvasSize.h - 56];
+
+              currentSlide.layers.forEach((other) => {
+                if (st.origPositions[other.id]) return;
+                const oW =
+                  other.type === "image"
+                    ? other.width
+                    : other.type === "text"
+                      ? other.maxWidth
+                      : other.size;
+                const oH =
+                  other.type === "image"
+                    ? other.height
+                    : other.type === "text"
+                      ? other.fontSize * 1.2
+                      : other.size;
+                xTargets.push(other.x, other.x + oW / 2, other.x + oW);
+                yTargets.push(other.y, other.y + oH / 2, other.y + oH);
+              });
+
+              const SNAP = 10;
+              let bestXDiff = SNAP + 1;
+              let snapXDelta = 0;
+              let matchedX: number | null = null;
+              for (const t of xTargets) {
+                for (const edge of [curLeft, curCenterX, curRight]) {
+                  const diff = Math.abs(t - edge);
+                  if (diff < bestXDiff) {
+                    bestXDiff = diff;
+                    snapXDelta = t - edge;
+                    matchedX = t;
+                  }
+                }
+              }
+              if (matchedX !== null) {
+                finalDx += snapXDelta;
+                vGuides.push(matchedX);
+              }
+
+              let bestYDiff = SNAP + 1;
+              let snapYDelta = 0;
+              let matchedY: number | null = null;
+              for (const t of yTargets) {
+                for (const edge of [curTop, curCenterY, curBottom]) {
+                  const diff = Math.abs(t - edge);
+                  if (diff < bestYDiff) {
+                    bestYDiff = diff;
+                    snapYDelta = t - edge;
+                    matchedY = t;
+                  }
+                }
+              }
+              if (matchedY !== null) {
+                finalDy += snapYDelta;
+                hGuides.push(matchedY);
+              }
+            }
+          }
+
+          setSnapGuides({ v: vGuides, h: hGuides });
+          updateCurrentSlide(
+            (slide) => ({
+              ...slide,
+              layers: slide.layers.map((layer) => {
+                if (st.origPositions[layer.id]) {
+                  const orig = st.origPositions[layer.id];
+                  return {
+                    ...layer,
+                    x: Math.round(orig.x + finalDx),
+                    y: Math.round(orig.y + finalDy),
+                  };
+                }
+                return layer;
+              }),
+            }),
+            false
+          );
+          return;
+        }
+
+        // Resize mode: resize only the selected image (or multi-selected images),
+        // snapping magnetically to sibling edges, widths, and heights like Canva.
+        const targetLayer = currentSlide.layers.find((l) => l.id === st.id);
+        if (!targetLayer || targetLayer.type !== "image") return;
+
+        const aspectRatio =
+          targetLayer.naturalWidth > 0 && targetLayer.naturalHeight > 0
+            ? targetLayer.naturalWidth / targetLayer.naturalHeight
+            : st.origW / st.origH;
+
+        let newW = Math.max(60, Math.round(st.origW + dx));
+        let newH = Math.round(newW / aspectRatio);
+        const vGuides: number[] = [];
+        const hGuides: number[] = [];
+
+        if (useMagnet) {
+          const rightEdge = st.origX + newW;
+          const bottomEdge = st.origY + newH;
+          const SNAP = 10;
+
+          // Snap right edge / width to canvas or sibling images
+          if (Math.abs(rightEdge - (canvasSize.w - 56)) <= SNAP) {
+            newW = Math.max(60, canvasSize.w - 56 - st.origX);
+            newH = Math.round(newW / aspectRatio);
+            vGuides.push(canvasSize.w - 56);
+          } else if (Math.abs(rightEdge - canvasSize.w / 2) <= SNAP) {
+            newW = Math.max(60, Math.round(canvasSize.w / 2 - st.origX));
+            newH = Math.round(newW / aspectRatio);
+            vGuides.push(canvasSize.w / 2);
+          } else {
+            for (const other of currentSlide.layers) {
+              if (other.id === st.id || other.type !== "image") continue;
+              if (Math.abs(rightEdge - (other.x + other.width)) <= SNAP) {
+                newW = Math.max(60, other.x + other.width - st.origX);
+                newH = Math.round(newW / aspectRatio);
+                vGuides.push(other.x + other.width);
+                break;
+              }
+              if (Math.abs(rightEdge - other.x) <= SNAP) {
+                newW = Math.max(60, other.x - st.origX);
+                newH = Math.round(newW / aspectRatio);
+                vGuides.push(other.x);
+                break;
+              }
+              if (Math.abs(newW - other.width) <= SNAP) {
+                newW = other.width;
+                newH = Math.round(newW / aspectRatio);
+                vGuides.push(st.origX + newW);
+                break;
+              }
+            }
+          }
+
+          // Snap bottom edge / height to sibling images
+          for (const other of currentSlide.layers) {
+            if (other.id === st.id || other.type !== "image") continue;
+            if (Math.abs(bottomEdge - (other.y + other.height)) <= SNAP) {
+              newH = Math.max(60, other.y + other.height - st.origY);
+              newW = Math.max(60, Math.round(newH * aspectRatio));
+              hGuides.push(other.y + other.height);
+              break;
+            }
+            if (Math.abs(newH - other.height) <= SNAP) {
+              newH = Math.max(60, other.height);
+              newW = Math.max(60, Math.round(newH * aspectRatio));
+              hGuides.push(st.origY + newH);
+              break;
+            }
+          }
+        }
+
+        const scaleFactor = st.origW > 0 ? newW / st.origW : 1;
+        setSnapGuides({ v: vGuides, h: hGuides });
 
         updateCurrentSlide(
           (slide) => ({
             ...slide,
             layers: slide.layers.map((layer) => {
-              if (st.mode === "move" && st.origPositions[layer.id]) {
-                const orig = st.origPositions[layer.id];
+              if (layer.id === st.id && layer.type === "image") {
+                return { ...layer, width: newW, height: newH };
+              }
+              // Only resize other images if explicitly multi-selected with Ctrl+Click
+              if (
+                selectedIds.includes(layer.id) &&
+                layer.type === "image" &&
+                st.origImageSizes[layer.id]
+              ) {
+                const orig = st.origImageSizes[layer.id];
                 return {
                   ...layer,
-                  x: Math.round(orig.x + dx),
-                  y: Math.round(orig.y + dy),
+                  width: Math.max(60, Math.round(orig.width * scaleFactor)),
+                  height: Math.max(60, Math.round(orig.height * scaleFactor)),
                 };
-              }
-              if (
-                layer.id === st.id &&
-                st.mode === "resize" &&
-                layer.type === "image"
-              ) {
-                const aspectRatio =
-                  layer.naturalWidth > 0 && layer.naturalHeight > 0
-                    ? layer.naturalWidth / layer.naturalHeight
-                    : st.origW / st.origH;
-                const newW = Math.max(60, Math.round(st.origW + dx));
-                const newH = Math.round(newW / aspectRatio);
-                return { ...layer, width: newW, height: newH };
               }
               return layer;
             }),
@@ -1062,6 +1254,7 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
           cancelAnimationFrame(rafId);
           rafId = null;
         }
+        setSnapGuides({ v: [], h: [] });
         if (dragStateRef.current && dragSnapshotRef.current) {
           const snap = dragSnapshotRef.current;
           setHistory((h) => ({
@@ -1080,7 +1273,7 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
       };
-    }, [canvasSize.h, canvasSize.w, updateCurrentSlide]);
+    }, [canvasSize.h, canvasSize.w, currentSlide.layers, magneticSync, selectedIds, updateCurrentSlide]);
 
     const addExtraImages = (files: FileList) => {
       const fileArr = Array.from(files).filter((f) =>
@@ -1439,6 +1632,7 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
         origW: layer.type === "image" ? layer.width : 0,
         origH: layer.type === "image" ? layer.height : 0,
         origPositions,
+        origImageSizes: {},
       };
     };
 
@@ -1611,6 +1805,18 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
 
               <div className="flex items-center gap-2">
                 <button
+                  onClick={() => setMagneticSync((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                    magneticSync
+                      ? "border-rose-500/50 bg-rose-500/15 text-rose-300"
+                      : "border-zinc-800 bg-zinc-800 text-zinc-400 hover:text-zinc-200"
+                  }`}
+                  title="Magnetic Snap & Auto-Adapt Sibling Sizes (Hold Alt while dragging for temporary freehand)"
+                >
+                  <Magnet className="w-3.5 h-3.5" />
+                  Magnetic {magneticSync ? "ON" : "OFF"}
+                </button>
+                <button
                   onClick={() => void openFullscreenForSlide(safeSlideIdx)}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition cursor-pointer"
                   title="Fullscreen Preview"
@@ -1731,6 +1937,20 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                             <div
                               onPointerDown={(e) => {
                                 e.stopPropagation();
+                                const origImageSizes: Record<
+                                  string,
+                                  { x: number; y: number; width: number; height: number }
+                                > = {};
+                                currentSlide.layers.forEach((l) => {
+                                  if (l.type === "image" && l.id !== layer.id) {
+                                    origImageSizes[l.id] = {
+                                      x: l.x,
+                                      y: l.y,
+                                      width: l.width,
+                                      height: l.height,
+                                    };
+                                  }
+                                });
                                 dragSnapshotRef.current = slides;
                                 dragStateRef.current = {
                                   id: layer.id,
@@ -1742,6 +1962,7 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                                   origW: layer.width,
                                   origH: layer.height,
                                   origPositions: {},
+                                  origImageSizes,
                                 };
                               }}
                               className="absolute bottom-1 right-1 w-3.5 h-3.5 rounded-sm bg-sky-400 border border-zinc-950 cursor-nwse-resize"
@@ -1840,6 +2061,22 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                     </div>
                   );
                 })}
+
+                {/* Canva-style Magnetic Snap Guide Lines */}
+                {snapGuides.v.map((x, idx) => (
+                  <div
+                    key={`vg-${idx}`}
+                    className="absolute top-0 bottom-0 w-px bg-rose-500/90 pointer-events-none z-50"
+                    style={{ left: `${(x / canvasSize.w) * 100}%` }}
+                  />
+                ))}
+                {snapGuides.h.map((y, idx) => (
+                  <div
+                    key={`hg-${idx}`}
+                    className="absolute left-0 right-0 h-px bg-rose-500/90 pointer-events-none z-50"
+                    style={{ top: `${(y / canvasSize.h) * 100}%` }}
+                  />
+                ))}
               </div>
             </div>
           </div>

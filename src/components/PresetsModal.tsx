@@ -39,6 +39,7 @@ export default function PresetsModal({
 }: PresetsModalProps) {
   const [presets, setPresets] = useState<PresetRecord[]>([]);
   const [loading, setLoading] = useState(false);
+  const [fetchedOnce, setFetchedOnce] = useState(false);
   const [saving, setSaving] = useState(false);
   const [presetName, setPresetName] = useState("");
   const [includePhotos, setIncludePhotos] = useState(true);
@@ -69,6 +70,7 @@ export default function PresetsModal({
         if (active) {
           setPresets(list);
           setError(null);
+          setFetchedOnce(true);
         }
       })
       .catch((err) => {
@@ -76,6 +78,7 @@ export default function PresetsModal({
           setError(
             err instanceof Error ? err.message : "Failed to load presets"
           );
+          setFetchedOnce(true);
         }
       });
     return () => {
@@ -125,9 +128,16 @@ export default function PresetsModal({
     }
   };
 
+  const handleClose = () => {
+    setFetchedOnce(false);
+    onClose();
+  };
+
+  const showLoader = loading || (open && configured && !fetchedOnce);
+
   return (
     <div
-      onClick={onClose}
+      onClick={handleClose}
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
     >
       <div
@@ -147,7 +157,7 @@ export default function PresetsModal({
             </div>
           </div>
           <button
-            onClick={onClose}
+            onClick={handleClose}
             className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -227,7 +237,7 @@ export default function PresetsModal({
                   </button>
                 </div>
 
-                {loading ? (
+                {showLoader ? (
                   <div className="py-8 flex items-center justify-center gap-2 text-xs text-zinc-400">
                     <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
                     Loading presets...

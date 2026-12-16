@@ -1,4 +1,25 @@
-import { createClient, SupabaseClient } from "@supabase/supabase-js";
+import { SupabaseClient } from "@supabase/supabase-js";
+import { getSupabaseClient, isSupabaseConfigured } from "./supabaseClient";
+
+export { isSupabaseConfigured };
+
+export interface SavedCropItem {
+  id: string;
+  name: string;
+  originalUrl: string;
+  processedUrl: string | null;
+  crop: {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null;
+  originalWidth: number;
+  originalHeight: number;
+  outputWidth: number;
+  outputHeight: number;
+  mode: string;
+}
 
 export interface SavedCropConfig {
   mode: string;
@@ -10,6 +31,7 @@ export interface SavedCropConfig {
     width: number;
     height: number;
   } | null;
+  cropItems?: SavedCropItem[];
 }
 
 export interface SavedComposerSlide {
@@ -44,26 +66,8 @@ export interface PresetRecord {
 
 const BUCKET_NAME = "pev-assets";
 
-export function isSupabaseConfigured(): boolean {
-  return Boolean(
-    process.env.NEXT_PUBLIC_SUPABASE_URL &&
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-  );
-}
-
-let cachedClient: SupabaseClient | null = null;
-
 function getSupabase(): SupabaseClient {
-  if (cachedClient) return cachedClient;
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!url || !key) {
-    throw new Error(
-      "Supabase is not configured. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to .env.local or Vercel."
-    );
-  }
-  cachedClient = createClient(url, key);
-  return cachedClient;
+  return getSupabaseClient();
 }
 
 async function uploadImageAsset(
@@ -164,6 +168,30 @@ export async function savePresetToCloud(params: {
     })
   );
 
+  let uploadedCropItems: SavedCropItem[] | undefined = undefined;
+  if (params.includePhotos && params.cropConfig.cropItems?.length) {
+    uploadedCropItems = await Promise.all(
+      params.cropConfig.cropItems.map(async (ci) => {
+        const processedUrl = ci.processedUrl
+          ? await uploadImageAsset(supabase, ci.processedUrl, `${folder}/crop`)
+          : null;
+        const originalUrl = ci.originalUrl
+          ? await uploadImageAsset(supabase, ci.originalUrl, `${folder}/orig`)
+          : processedUrl ?? "";
+        return {
+          ...ci,
+          originalUrl,
+          processedUrl,
+        };
+      })
+    );
+  }
+
+  const finalCropConfig: SavedCropConfig = {
+    ...params.cropConfig,
+    cropItems: params.includePhotos ? uploadedCropItems : undefined,
+  };
+
   const finalComposerConfig: SavedComposerConfig = {
     ...params.composerConfig,
     slides: processedSlides,
@@ -174,7 +202,7 @@ export async function savePresetToCloud(params: {
     .insert({
       name: params.name.trim() || "Untitled Preset",
       include_photos: params.includePhotos,
-      crop_config: params.cropConfig,
+      crop_config: finalCropConfig,
       composer_config: finalComposerConfig,
       thumbnail_url: thumbnailUrl,
     })

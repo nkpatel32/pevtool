@@ -2,6 +2,7 @@
 /* eslint-disable @next/next/no-img-element */
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import JSZip from "jszip";
 import {
   ArrowRight,
@@ -15,9 +16,12 @@ import {
   Download,
   Eye,
   FolderArchive,
+  GripVertical,
   ImagePlus,
   LayoutGrid,
   Loader2,
+  LogIn,
+  LogOut,
   Maximize2,
   RotateCcw,
   SlidersHorizontal,
@@ -31,6 +35,7 @@ import SlideComposer, {
 } from "./SlideComposer";
 import PresetsModal from "./PresetsModal";
 import { PresetRecord } from "@/lib/supabasePresets";
+import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabaseClient";
 
 type CropMode = "auto" | "panel" | "bars-only" | "manual";
 type OutputFormat = "png" | "jpeg" | "webp";
@@ -95,6 +100,23 @@ export default function ScreenshotStudio() {
   const [copiedCrop, setCopiedCrop] = useState<CropBox | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [presetsOpen, setPresetsOpen] = useState(false);
+  const [draggedItemId, setDraggedItemId] = useState<string | null>(null);
+  const [dragOverItemId, setDragOverItemId] = useState<string | null>(null);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    const supabase = getSupabaseClient();
+    supabase.auth.getSession().then(({ data }) => {
+      setUserEmail(data.session?.user?.email ?? null);
+    });
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUserEmail(session?.user?.email ?? null);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
 
   const composerRef = useRef<SlideComposerHandle>(null);
 
@@ -102,6 +124,10 @@ export default function ScreenshotStudio() {
   const overlayImgRef = useRef<HTMLImageElement>(null);
   const dragEdgeRef = useRef<DragEdge>(null);
   const trimDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const itemsRef = useRef<ProcessedItem[]>([]);
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
   const selectedItem = items.find((item) => item.id === selectedId) ?? items[0] ?? null;
 
@@ -121,8 +147,20 @@ export default function ScreenshotStudio() {
       );
 
       try {
+        let uploadFile = file;
+        if (uploadFile.size === 0) {
+          const existing = itemsRef.current.find((it) => it.id === id);
+          if (existing?.originalUrl) {
+            const imgRes = await fetch(existing.originalUrl);
+            const blob = await imgRes.blob();
+            uploadFile = new File([blob], file.name || "screenshot.png", {
+              type: blob.type || "image/png",
+            });
+          }
+        }
+
         const fd = new FormData();
-        fd.append("file", file);
+        fd.append("file", uploadFile);
         fd.append("mode", mode);
         fd.append("format", fmt);
         fd.append("quality", String(qual));
@@ -538,13 +576,57 @@ export default function ScreenshotStudio() {
 
           <div className="flex items-center gap-2.5">
             <button
-              onClick={() => setPresetsOpen(true)}
+              onClick={() => {
+                const curState = composerRef.current?.exportPresetState();
+                const hasComposerImgs = curState?.slides?.some((s) =>
+                  s.layers.some((l) => l.type === "image")
+                );
+                if (!hasComposerImgs) {
+                  const ready: ComposerInputImage[] = items
+                    .filter((it) => it.processedUrl)
+                    .map((it) => ({
+                      id: `${it.id}-${it.outputWidth}x${it.outputHeight}`,
+                      name: it.file.name,
+                      dataUrl: it.processedUrl!,
+                      width: it.outputWidth,
+                      height: it.outputHeight,
+                    }));
+                  if (ready.length > 0) {
+                    composerRef.current?.loadCroppedImages(ready);
+                  }
+                }
+                setPresetsOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 transition cursor-pointer"
               title="Save or load Presets"
             >
               <Cloud className="w-3.5 h-3.5 text-sky-400" />
               Presets
             </button>
+            {userEmail ? (
+              <button
+                onClick={() => {
+                  if (isSupabaseConfigured()) {
+                    void getSupabaseClient().auth.signOut();
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition cursor-pointer"
+                title={`Signed in as ${userEmail} — Click to Sign Out`}
+              >
+                <span className="max-w-[110px] truncate hidden md:inline">
+                  {userEmail}
+                </span>
+                <LogOut className="w-3.5 h-3.5 text-zinc-400" />
+              </button>
+            ) : (
+              <Link
+                href="/login"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition"
+              >
+                <LogIn className="w-3.5 h-3.5 text-sky-400" />
+                Sign In
+              </Link>
+            )}
             {appTab === "crop" && items.length > 0 && (
               <>
                 <button
@@ -669,22 +751,77 @@ export default function ScreenshotStudio() {
                   </div>
                   {items.map((item, idx) => {
                     const active = item.id === selectedItem?.id;
+                    const isDragged = draggedItemId === item.id;
+                    const isDragTarget =
+                      dragOverItemId === item.id && draggedItemId !== item.id;
                     return (
                       <div
                         key={item.id}
+                        draggable
+                        onDragStart={(e) => {
+                          setDraggedItemId(item.id);
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", item.id);
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
+                          if (dragOverItemId !== item.id) {
+                            setDragOverItemId(item.id);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverItemId === item.id) {
+                            setDragOverItemId(null);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const fromId =
+                            draggedItemId || e.dataTransfer.getData("text/plain");
+                          if (fromId && fromId !== item.id) {
+                            setItems((prev) => {
+                              const fromIdx = prev.findIndex(
+                                (p) => p.id === fromId
+                              );
+                              const toIdx = prev.findIndex(
+                                (p) => p.id === item.id
+                              );
+                              if (fromIdx === -1 || toIdx === -1) return prev;
+                              const next = [...prev];
+                              const [moved] = next.splice(fromIdx, 1);
+                              next.splice(toIdx, 0, moved);
+                              return next;
+                            });
+                          }
+                          setDraggedItemId(null);
+                          setDragOverItemId(null);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedItemId(null);
+                          setDragOverItemId(null);
+                        }}
                         onClick={() => setSelectedId(item.id)}
-                        className={`group relative shrink-0 w-24 lg:w-full h-24 rounded-xl overflow-hidden border transition cursor-pointer ${
-                          active
-                            ? "border-sky-500 ring-2 ring-sky-500/30"
-                            : "border-zinc-800 hover:border-zinc-700"
+                        className={`group relative shrink-0 w-24 lg:w-full h-24 rounded-xl overflow-hidden border transition cursor-grab active:cursor-grabbing ${
+                          isDragged
+                            ? "opacity-45 scale-95 border-zinc-600"
+                            : isDragTarget
+                              ? "border-amber-400 ring-2 ring-amber-400/60 scale-[0.98]"
+                              : active
+                                ? "border-sky-500 ring-2 ring-sky-500/30"
+                                : "border-zinc-800 hover:border-zinc-700"
                         }`}
+                        title="Drag to reorder"
                       >
                         <img
                           src={item.processedUrl ?? item.originalUrl}
                           alt={item.file.name}
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-cover pointer-events-none"
                         />
-                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-1.5 py-1 flex items-center justify-between">
+                        <div className="absolute top-1 left-1 w-5 h-5 rounded bg-black/60 text-zinc-300 opacity-0 group-hover:opacity-100 flex items-center justify-center transition pointer-events-none">
+                          <GripVertical className="w-3 h-3" />
+                        </div>
+                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-1.5 py-1 flex items-center justify-between pointer-events-none">
                           <span className="text-[10px] font-medium text-zinc-200 truncate">
                             #{idx + 1}
                           </span>
@@ -1325,6 +1462,18 @@ export default function ScreenshotStudio() {
           format,
           quality,
           copiedCrop,
+          cropItems: items.map((it) => ({
+            id: it.id,
+            name: it.file.name,
+            originalUrl: it.originalUrl,
+            processedUrl: it.processedUrl,
+            crop: it.crop,
+            originalWidth: it.originalWidth,
+            originalHeight: it.originalHeight,
+            outputWidth: it.outputWidth,
+            outputHeight: it.outputHeight,
+            mode: it.mode,
+          })),
         })}
         getComposerConfig={() =>
           composerRef.current?.exportPresetState() ?? null
@@ -1345,6 +1494,29 @@ export default function ScreenshotStudio() {
             }
             if (preset.crop_config.copiedCrop) {
               setCopiedCrop(preset.crop_config.copiedCrop);
+            }
+            if (
+              preset.include_photos &&
+              preset.crop_config.cropItems &&
+              preset.crop_config.cropItems.length > 0
+            ) {
+              const restoredItems: ProcessedItem[] =
+                preset.crop_config.cropItems.map((ci) => ({
+                  id: ci.id,
+                  file: new File([], ci.name),
+                  originalUrl: ci.originalUrl || ci.processedUrl || "",
+                  processedUrl: ci.processedUrl,
+                  crop: ci.crop,
+                  originalWidth: ci.originalWidth,
+                  originalHeight: ci.originalHeight,
+                  outputWidth: ci.outputWidth,
+                  outputHeight: ci.outputHeight,
+                  confidence: "high",
+                  mode: (ci.mode as CropMode) || "auto",
+                  status: "done",
+                }));
+              setItems(restoredItems);
+              setSelectedId(restoredItems[0]?.id ?? null);
             }
           }
           if (preset.composer_config) {
