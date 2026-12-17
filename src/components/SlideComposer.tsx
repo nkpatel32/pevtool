@@ -469,6 +469,9 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
       width: number;
       height: number;
     } | null>(null);
+    const [copiedOverlays, setCopiedOverlays] = useState<
+      Array<TextLayer | IconLayer>
+    >([]);
 
     const [gridMode, setGridMode] = useState<GridLayoutMode>("smart");
     const [gridGap, setGridGap] = useState(24);
@@ -489,6 +492,9 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
       v: [],
       h: [],
     });
+    const [pendingExtraImages, setPendingExtraImages] = useState<
+      ComposerInputImage[] | null
+    >(null);
     const [extractingId, setExtractingId] = useState<string | null>(null);
     const [customFonts, setCustomFonts] = useState<CustomFontRecord[]>([]);
     const [fullscreenUrl, setFullscreenUrl] = useState<string | null>(null);
@@ -631,6 +637,57 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
       });
     }, []);
 
+    const updateCurrentSlide = useCallback(
+      (updater: (slide: SlideData) => SlideData, record = true) => {
+        commitSlides(
+          (prev) =>
+            prev.map((s, idx) => (idx === safeSlideIdx ? updater(s) : s)),
+          record
+        );
+      },
+      [commitSlides, safeSlideIdx]
+    );
+
+    const copySelectedOverlays = useCallback(() => {
+      const overlays = currentSlide.layers.filter(
+        (l): l is TextLayer | IconLayer =>
+          selectedIds.includes(l.id) &&
+          (l.type === "text" || l.type === "icon")
+      );
+      if (overlays.length > 0) {
+        setCopiedOverlays(overlays.map((o) => ({ ...o })));
+      }
+    }, [currentSlide.layers, selectedIds]);
+
+    const pasteOverlaysToCurrentSlide = useCallback(() => {
+      if (copiedOverlays.length === 0) return;
+      const cloned = copiedOverlays.map((o) => ({
+        ...o,
+        id: nextUid(o.type === "text" ? "txt" : "ico"),
+      }));
+      updateCurrentSlide((slide) => ({
+        ...slide,
+        layers: [...slide.layers, ...cloned],
+      }));
+      setSelectedIds(cloned.map((c) => c.id));
+    }, [copiedOverlays, updateCurrentSlide]);
+
+    const pasteOverlaysToAllSlides = useCallback(() => {
+      if (copiedOverlays.length === 0) return;
+      commitSlides((prev) =>
+        prev.map((slide) => ({
+          ...slide,
+          layers: [
+            ...slide.layers,
+            ...copiedOverlays.map((o) => ({
+              ...o,
+              id: nextUid(o.type === "text" ? "txt" : "ico"),
+            })),
+          ],
+        }))
+      );
+    }, [commitSlides, copiedOverlays]);
+
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
         const tag = (e.target as HTMLElement | null)?.tagName;
@@ -642,6 +699,21 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
         } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
           e.preventDefault();
           redo();
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
+          const hasOverlay = currentSlide.layers.some(
+            (l) =>
+              selectedIds.includes(l.id) &&
+              (l.type === "text" || l.type === "icon")
+          );
+          if (hasOverlay) {
+            e.preventDefault();
+            copySelectedOverlays();
+          }
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+          if (copiedOverlays.length > 0) {
+            e.preventDefault();
+            pasteOverlaysToCurrentSlide();
+          }
         } else if (
           (e.key === "Backspace" || e.key === "Delete") &&
           selectedIds.length > 0
@@ -660,18 +732,17 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
       };
       window.addEventListener("keydown", onKeyDown);
       return () => window.removeEventListener("keydown", onKeyDown);
-    }, [commitSlides, redo, safeSlideIdx, selectedIds, undo]);
-
-    const updateCurrentSlide = useCallback(
-      (updater: (slide: SlideData) => SlideData, record = true) => {
-        commitSlides(
-          (prev) =>
-            prev.map((s, idx) => (idx === safeSlideIdx ? updater(s) : s)),
-          record
-        );
-      },
-      [commitSlides, safeSlideIdx]
-    );
+    }, [
+      commitSlides,
+      copiedOverlays.length,
+      copySelectedOverlays,
+      currentSlide.layers,
+      pasteOverlaysToCurrentSlide,
+      redo,
+      safeSlideIdx,
+      selectedIds,
+      undo,
+    ]);
 
     const buildSlidesFromImages = useCallback(
       (allImages: ComposerInputImage[]) => {
@@ -1301,23 +1372,173 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
             })
         )
       ).then((loaded) => {
-        // Collect existing images + newly added ones and smart-pack across slides!
-        const existingImgs: ComposerInputImage[] = [];
-        slides.forEach((s) => {
-          s.layers.forEach((l) => {
-            if (l.type === "image") {
-              existingImgs.push({
-                id: l.id,
-                name: l.name,
-                dataUrl: l.src,
-                width: l.naturalWidth,
-                height: l.naturalHeight,
-              });
-            }
-          });
-        });
-        buildSlidesFromImages([...existingImgs, ...loaded]);
+        if (loaded.length === 0) return;
+        // If Slide 1 is completely empty, place directly on Slide 1
+        if (slides.length === 1 && currentSlide.layers.length === 0) {
+          buildSlidesFromImages(loaded);
+          return;
+        }
+        setPendingExtraImages(loaded);
       });
+    };
+
+    const insertImagesIntoCurrentSlide = (loaded: ComposerInputImage[]) => {
+      updateCurrentSlide((slide) => {
+        const existingImgs = slide.layers.filter(
+          (l): l is ImageLayer => l.type === "image"
+        );
+        const others = slide.layers.filter((l) => l.type !== "image");
+        const newImgs: ImageLayer[] = loaded.map((img, idx) => ({
+          id: nextUid("img"),
+          type: "image",
+          name: img.name,
+          src: img.dataUrl,
+          naturalWidth: img.width || 800,
+          naturalHeight: img.height || 1000,
+          x: 0,
+          y: 0,
+          width: 400,
+          height: 500,
+          zIndex: 10 + existingImgs.length + idx,
+          borderWidth: globalBorderWidth,
+          borderColor: globalBorderColor,
+          borderRadius: globalBorderRadius,
+          shadow: true,
+        }));
+        const allImgs = [...existingImgs, ...newImgs];
+        const rects = computeSmartSlideRects(
+          allImgs,
+          gridMode,
+          gridGap,
+          gridTopOffset,
+          gridBottomOffset,
+          canvasSize.w,
+          canvasSize.h
+        );
+        const arranged = allImgs.map((img, idx) => ({
+          ...img,
+          x: rects[idx].x,
+          y: rects[idx].y,
+          width: rects[idx].width,
+          height: rects[idx].height,
+        }));
+        return {
+          ...slide,
+          bgImageSrc: slide.bgImageSrc ?? loaded[0].dataUrl,
+          layers: [...others, ...arranged],
+        };
+      });
+      setPendingExtraImages(null);
+    };
+
+    const insertImagesIntoNewSlide = (loaded: ComposerInputImage[]) => {
+      const rects = computeSmartSlideRects(
+        loaded.map((img) => ({
+          id: img.id,
+          name: img.name,
+          src: img.dataUrl,
+          naturalWidth: img.width || 800,
+          naturalHeight: img.height || 1000,
+        })),
+        "smart",
+        gridGap,
+        gridTopOffset,
+        gridBottomOffset,
+        canvasSize.w,
+        canvasSize.h
+      );
+      const newLayers: ImageLayer[] = loaded.map((img, idx) => ({
+        id: nextUid("img"),
+        type: "image",
+        name: img.name,
+        src: img.dataUrl,
+        naturalWidth: img.width || 800,
+        naturalHeight: img.height || 1000,
+        x: rects[idx].x,
+        y: rects[idx].y,
+        width: rects[idx].width,
+        height: rects[idx].height,
+        zIndex: 10 + idx,
+        borderWidth: globalBorderWidth,
+        borderColor: globalBorderColor,
+        borderRadius: globalBorderRadius,
+        shadow: true,
+      }));
+      const newSlide: SlideData = {
+        id: nextUid("slide"),
+        layers: newLayers,
+        bgColor: currentSlide.bgColor,
+        bgImageSrc: currentSlide.bgImageSrc ?? loaded[0].dataUrl,
+        bgBlur: currentSlide.bgBlur,
+        bgDim: currentSlide.bgDim,
+      };
+      commitSlides((prev) => [...prev, newSlide]);
+      setActiveSlideIdx(slides.length);
+      setSelectedId(newLayers[0]?.id ?? null);
+      setPendingExtraImages(null);
+    };
+
+    const moveSelectedImageToNewSlide = (imageId: string) => {
+      const target = currentSlide.layers.find(
+        (l): l is ImageLayer => l.id === imageId && l.type === "image"
+      );
+      if (!target) return;
+
+      const singleRects = computeSmartSlideRects(
+        [target],
+        "smart",
+        gridGap,
+        gridTopOffset,
+        gridBottomOffset,
+        canvasSize.w,
+        canvasSize.h
+      );
+      const movedLayer: ImageLayer = {
+        ...target,
+        x: singleRects[0].x,
+        y: singleRects[0].y,
+        width: singleRects[0].width,
+        height: singleRects[0].height,
+        zIndex: 10,
+      };
+      const newSlide: SlideData = {
+        id: nextUid("slide"),
+        layers: [movedLayer],
+        bgColor: currentSlide.bgColor,
+        bgImageSrc: currentSlide.bgImageSrc ?? target.src,
+        bgBlur: currentSlide.bgBlur,
+        bgDim: currentSlide.bgDim,
+      };
+
+      commitSlides((prev) => {
+        const updated = prev.map((s, idx) => {
+          if (idx !== safeSlideIdx) return s;
+          const remainingImgs = s.layers.filter(
+            (l): l is ImageLayer => l.type === "image" && l.id !== imageId
+          );
+          const others = s.layers.filter((l) => l.type !== "image");
+          const rects = computeSmartSlideRects(
+            remainingImgs,
+            gridMode,
+            gridGap,
+            gridTopOffset,
+            gridBottomOffset,
+            canvasSize.w,
+            canvasSize.h
+          );
+          const arranged = remainingImgs.map((img, i) => ({
+            ...img,
+            x: rects[i].x,
+            y: rects[i].y,
+            width: rects[i].width,
+            height: rects[i].height,
+          }));
+          return { ...s, layers: [...others, ...arranged] };
+        });
+        return [...updated, newSlide];
+      });
+      setActiveSlideIdx(slides.length);
+      setSelectedId(movedLayer.id);
     };
 
     const addTextLayer = (preset: "heading" | "script" | "caption") => {
@@ -2078,6 +2299,28 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                   />
                 ))}
               </div>
+
+              {copiedOverlays.length > 0 && (
+                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-zinc-800">
+                  <button
+                    onClick={pasteOverlaysToCurrentSlide}
+                    className="py-1.5 px-2 rounded-lg text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 flex items-center justify-center gap-1.5 cursor-pointer"
+                    title="Paste copied text/icon arrangement onto this slide (Ctrl+V)"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5" />
+                    Paste ({copiedOverlays.length})
+                  </button>
+                  {slides.length > 1 && (
+                    <button
+                      onClick={pasteOverlaysToAllSlides}
+                      className="py-1.5 px-2 rounded-lg text-xs font-medium bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 flex items-center justify-center gap-1 cursor-pointer"
+                      title="Paste copied text/icon arrangement onto every slide"
+                    >
+                      Paste All Slides
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -2369,6 +2612,28 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                   </button>
                 ))}
               </div>
+
+              {copiedOverlays.length > 0 && (
+                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-zinc-800">
+                  <button
+                    onClick={pasteOverlaysToCurrentSlide}
+                    className="py-1.5 px-2 rounded-lg text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 flex items-center justify-center gap-1.5 cursor-pointer"
+                    title="Paste copied text/icon arrangement onto this slide (Ctrl+V)"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5" />
+                    Paste ({copiedOverlays.length})
+                  </button>
+                  {slides.length > 1 && (
+                    <button
+                      onClick={pasteOverlaysToAllSlides}
+                      className="py-1.5 px-2 rounded-lg text-xs font-medium bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 flex items-center justify-center gap-1 cursor-pointer"
+                      title="Paste copied text/icon arrangement onto every slide"
+                    >
+                      Paste All Slides
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Selected Layer Inspector */}
@@ -2414,6 +2679,18 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                     Bring to Front
                   </button>
                 </div>
+
+                {(selectedLayer.type === "text" ||
+                  selectedLayer.type === "icon") && (
+                  <button
+                    onClick={copySelectedOverlays}
+                    className="w-full py-1.5 px-2 rounded-lg text-xs bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 flex items-center justify-center gap-1.5 cursor-pointer"
+                    title="Copy selected text/icon arrangement to paste on other slides (Ctrl+C)"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-sky-400" />
+                    Copy Text / Icon Arrangement (Ctrl+C)
+                  </button>
+                )}
 
                 {selectedLayer.type === "text" &&
                   currentSlide.layers.some(
@@ -2665,6 +2942,19 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                         </button>
                       </div>
                     )}
+
+                    {currentImgCount > 1 && (
+                      <button
+                        onClick={() =>
+                          moveSelectedImageToNewSlide(selectedLayer.id)
+                        }
+                        className="w-full py-1.5 px-2 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 flex items-center justify-center gap-1.5 cursor-pointer"
+                        title="Separate this photo onto its own single slide"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-amber-400" />
+                        Move to New Single Slide
+                      </button>
+                    )}
                     {copiedStyle && (
                       <button
                         onClick={pasteStyleToAllSlides}
@@ -2790,6 +3080,52 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                   <ChevronRight className="w-5 h-5" />
                 </button>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Add Images Destination Prompt */}
+        {pendingExtraImages && (
+          <div
+            onClick={() => setPendingExtraImages(null)}
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm bg-[#12141a] border border-zinc-800 rounded-2xl p-5 shadow-2xl flex flex-col gap-4"
+            >
+              <div>
+                <h3 className="text-sm font-semibold text-white">
+                  Add {pendingExtraImages.length} Image
+                  {pendingExtraImages.length === 1 ? "" : "s"}
+                </h3>
+                <p className="text-xs text-zinc-400 mt-1">
+                  Choose where to place the new photo
+                  {pendingExtraImages.length === 1 ? "" : "s"}:
+                </p>
+              </div>
+              <div className="flex flex-col gap-2">
+                <button
+                  onClick={() =>
+                    insertImagesIntoCurrentSlide(pendingExtraImages)
+                  }
+                  className="w-full py-2.5 px-3 rounded-xl text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-zinc-950 cursor-pointer"
+                >
+                  Add to Current Slide (Slide {safeSlideIdx + 1} Grid)
+                </button>
+                <button
+                  onClick={() => insertImagesIntoNewSlide(pendingExtraImages)}
+                  className="w-full py-2.5 px-3 rounded-xl text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-white cursor-pointer"
+                >
+                  Add to New Slide (Slide {slides.length + 1})
+                </button>
+                <button
+                  onClick={() => setPendingExtraImages(null)}
+                  className="w-full py-2 px-3 rounded-xl text-xs text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
           </div>
         )}
