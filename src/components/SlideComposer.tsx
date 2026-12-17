@@ -256,7 +256,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
-      if (IMAGE_CACHE.size > 60) {
+      if (IMAGE_CACHE.size > 200) {
         const firstKey = IMAGE_CACHE.keys().next().value;
         if (firstKey) IMAGE_CACHE.delete(firstKey);
       }
@@ -1478,6 +1478,59 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
       setPendingExtraImages(null);
     };
 
+    const insertImagesAsIndividualSlides = (loaded: ComposerInputImage[]) => {
+      const createdSlides: SlideData[] = loaded.map((img) => {
+        const rects = computeSmartSlideRects(
+          [
+            {
+              id: img.id,
+              name: img.name,
+              src: img.dataUrl,
+              naturalWidth: img.width || 800,
+              naturalHeight: img.height || 1000,
+            },
+          ],
+          "smart",
+          gridGap,
+          gridTopOffset,
+          gridBottomOffset,
+          canvasSize.w,
+          canvasSize.h
+        );
+        const layer: ImageLayer = {
+          id: nextUid("img"),
+          type: "image",
+          name: img.name,
+          src: img.dataUrl,
+          naturalWidth: img.width || 800,
+          naturalHeight: img.height || 1000,
+          x: rects[0].x,
+          y: rects[0].y,
+          width: rects[0].width,
+          height: rects[0].height,
+          zIndex: 10,
+          borderWidth: globalBorderWidth,
+          borderColor: globalBorderColor,
+          borderRadius: globalBorderRadius,
+          shadow: true,
+        };
+        return {
+          id: nextUid("slide"),
+          layers: [layer],
+          bgColor: currentSlide.bgColor,
+          bgImageSrc: currentSlide.bgImageSrc ?? img.dataUrl,
+          bgBlur: currentSlide.bgBlur,
+          bgDim: currentSlide.bgDim,
+        };
+      });
+
+      const firstNewIdx = slides.length;
+      commitSlides((prev) => [...prev, ...createdSlides]);
+      setActiveSlideIdx(firstNewIdx);
+      setSelectedId(createdSlides[0]?.layers[0]?.id ?? null);
+      setPendingExtraImages(null);
+    };
+
     const moveSelectedImageToNewSlide = (imageId: string) => {
       const target = currentSlide.layers.find(
         (l): l is ImageLayer => l.id === imageId && l.type === "image"
@@ -1864,19 +1917,19 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
     return (
       <div className="flex-1 min-h-0 flex flex-col gap-3">
         {/* Multi-Slide Carousel Bar */}
-        <div className="bg-[#12141a] border border-zinc-800/90 rounded-2xl px-4 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 overflow-x-auto">
+        <div className="bg-[#12141a] border border-zinc-800/90 rounded-2xl px-4 py-2 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto pb-0.5">
             {slides.map((s, idx) => {
               const imgCount = s.layers.filter((l) => l.type === "image").length;
               const active = idx === safeSlideIdx;
               return (
-                <button
+                <div
                   key={s.id}
                   onClick={() => {
                     setActiveSlideIdx(idx);
                     setSelectedId(null);
                   }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition shrink-0 cursor-pointer ${
+                  className={`group inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition shrink-0 cursor-pointer ${
                     active
                       ? "border-sky-500 bg-sky-500/15 text-white"
                       : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
@@ -1886,7 +1939,24 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300">
                     {imgCount}
                   </span>
-                </button>
+                  {slides.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        commitSlides((prev) => prev.filter((_, i) => i !== idx));
+                        if (activeSlideIdx >= slides.length - 1) {
+                          setActiveSlideIdx(Math.max(0, slides.length - 2));
+                        }
+                        setSelectedId(null);
+                      }}
+                      className="ml-0.5 text-zinc-500 hover:text-red-400 opacity-0 group-hover:opacity-100 transition cursor-pointer"
+                      title={`Delete Slide ${idx + 1}`}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
               );
             })}
 
@@ -3107,6 +3177,15 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
               <div className="flex flex-col gap-2">
                 <button
                   onClick={() =>
+                    insertImagesAsIndividualSlides(pendingExtraImages)
+                  }
+                  className="w-full py-2.5 px-3 rounded-xl text-xs font-semibold bg-amber-400 hover:bg-amber-300 text-zinc-950 cursor-pointer"
+                >
+                  1 Image per Slide ({pendingExtraImages.length} Individual Slide
+                  {pendingExtraImages.length === 1 ? "" : "s"})
+                </button>
+                <button
+                  onClick={() =>
                     insertImagesIntoCurrentSlide(pendingExtraImages)
                   }
                   className="w-full py-2.5 px-3 rounded-xl text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-zinc-950 cursor-pointer"
@@ -3117,7 +3196,7 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                   onClick={() => insertImagesIntoNewSlide(pendingExtraImages)}
                   className="w-full py-2.5 px-3 rounded-xl text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-white cursor-pointer"
                 >
-                  Add to New Slide (Slide {slides.length + 1})
+                  Add Together on 1 New Slide (Slide {slides.length + 1})
                 </button>
                 <button
                   onClick={() => setPendingExtraImages(null)}
