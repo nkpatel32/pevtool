@@ -268,6 +268,24 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+function drawImageCover(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+) {
+  const iw = img.naturalWidth || w;
+  const ih = img.naturalHeight || h;
+  const scale = Math.max(w / iw, h / ih);
+  const sw = w / scale;
+  const sh = h / scale;
+  const sx = (iw - sw) / 2;
+  const sy = (ih - sh) / 2;
+  ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+}
+
 async function renderSlideToDataUrl(
   slide: SlideData,
   canvasSize: { w: number; h: number },
@@ -365,7 +383,7 @@ async function renderSlideToDataUrl(
 
       ctx.save();
       ctx.clip();
-      ctx.drawImage(img, layer.x, layer.y, layer.width, layer.height);
+      drawImageCover(ctx, img, layer.x, layer.y, layer.width, layer.height);
       ctx.restore();
 
       if (layer.borderWidth > 0) {
@@ -387,7 +405,7 @@ async function renderSlideToDataUrl(
       ctx.beginPath();
       ctx.roundRect(layer.x, layer.y, layer.width, layer.height, r);
       ctx.clip();
-      ctx.drawImage(fgImg, layer.x, layer.y, layer.width, layer.height);
+      drawImageCover(ctx, fgImg, layer.x, layer.y, layer.width, layer.height);
       ctx.restore();
 
       if (layer.borderWidth > 0) {
@@ -495,6 +513,7 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
     const [pendingExtraImages, setPendingExtraImages] = useState<
       ComposerInputImage[] | null
     >(null);
+    const [stageWidth, setStageWidth] = useState(440);
     const [extractingId, setExtractingId] = useState<string | null>(null);
     const [customFonts, setCustomFonts] = useState<CustomFontRecord[]>([]);
     const [fullscreenUrl, setFullscreenUrl] = useState<string | null>(null);
@@ -521,6 +540,20 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
         { x: number; y: number; width: number; height: number }
       >;
     } | null>(null);
+
+    // Measure exact stage width so live preview matches exported canvas 1:1
+    useEffect(() => {
+      const el = stageRef.current;
+      if (!el) return;
+      const updateWidth = () => {
+        const w = el.getBoundingClientRect().width;
+        if (w > 10) setStageWidth(w);
+      };
+      updateWidth();
+      const ro = new ResizeObserver(updateWidth);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }, [aspect]);
 
     // Load Google Fonts + saved custom fonts in the browser
     useEffect(() => {
@@ -1913,6 +1946,7 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
     const currentImgCount = currentSlide.layers.filter(
       (l) => l.type === "image"
     ).length;
+    const previewScale = stageWidth / canvasSize.w;
 
     return (
       <div className="flex-1 min-h-0 flex flex-col gap-3">
@@ -2094,7 +2128,35 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {copiedOverlays.length > 0 && (
+                  <div className="inline-flex items-center gap-1 bg-zinc-900 border border-emerald-500/40 rounded-lg px-1.5 py-1">
+                    <button
+                      onClick={pasteOverlaysToCurrentSlide}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 cursor-pointer"
+                      title="Paste copied text/icons onto this slide (Ctrl+V)"
+                    >
+                      <ClipboardPaste className="w-3 h-3" />
+                      Paste ({copiedOverlays.length})
+                    </button>
+                    {slides.length > 1 && (
+                      <button
+                        onClick={pasteOverlaysToAllSlides}
+                        className="px-2 py-0.5 rounded text-xs font-medium bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 cursor-pointer"
+                        title="Paste onto all slides"
+                      >
+                        All Slides
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setCopiedOverlays([])}
+                      className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
+                      title="Clear copied items"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
                 <button
                   onClick={() => setMagneticSync((v) => !v)}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
@@ -2159,7 +2221,7 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                       style={{
                         filter:
                           currentSlide.bgBlur > 0
-                            ? `blur(${currentSlide.bgBlur * 0.45}px)`
+                            ? `blur(${currentSlide.bgBlur * previewScale}px)`
                             : undefined,
                         transform: "scale(1.08)",
                         willChange: "transform, filter",
@@ -2208,10 +2270,10 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                             width: `${wPct}%`,
                             height: `${hPct}%`,
                             zIndex: layer.zIndex,
-                            borderRadius: `${(layer.borderRadius / canvasSize.w) * 440}px`,
+                            borderRadius: `${layer.borderRadius * previewScale}px`,
                             border:
                               layer.borderWidth > 0
-                                ? `${Math.max(1, (layer.borderWidth / canvasSize.w) * 440)}px solid ${layer.borderColor}`
+                                ? `${Math.max(1, layer.borderWidth * previewScale)}px solid ${layer.borderColor}`
                                 : "none",
                             boxShadow: layer.shadow
                               ? "0 12px 30px rgba(0,0,0,0.55)"
@@ -2272,10 +2334,10 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                               width: `${wPct}%`,
                               height: `${hPct}%`,
                               zIndex: layer.zIndex + 10,
-                              borderRadius: `${(layer.borderRadius / canvasSize.w) * 440}px`,
+                              borderRadius: `${layer.borderRadius * previewScale}px`,
                               border:
                                 layer.borderWidth > 0
-                                  ? `${Math.max(1, (layer.borderWidth / canvasSize.w) * 440)}px solid ${layer.borderColor}`
+                                  ? `${Math.max(1, layer.borderWidth * previewScale)}px solid ${layer.borderColor}`
                                   : "none",
                               overflow: "hidden",
                             }}
@@ -2317,9 +2379,9 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                           fontWeight: Number(
                             getFontOption(layer.fontStyle, customFonts).weight
                           ),
-                          fontSize: `${(layer.fontSize / canvasSize.w) * 440}px`,
+                          fontSize: `${layer.fontSize * previewScale}px`,
                           textShadow: layer.shadow
-                            ? "0 4px 16px rgba(0,0,0,0.65)"
+                            ? `0 ${4 * previewScale}px ${16 * previewScale}px rgba(0,0,0,0.65)`
                             : undefined,
                         }}
                       >
@@ -2328,7 +2390,7 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                     );
                   }
 
-                  const iconPx = (layer.size / canvasSize.w) * 440;
+                  const iconPx = layer.size * previewScale;
                   return (
                     <div
                       key={layer.id}
@@ -2369,28 +2431,6 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                   />
                 ))}
               </div>
-
-              {copiedOverlays.length > 0 && (
-                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-zinc-800">
-                  <button
-                    onClick={pasteOverlaysToCurrentSlide}
-                    className="py-1.5 px-2 rounded-lg text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 flex items-center justify-center gap-1.5 cursor-pointer"
-                    title="Paste copied text/icon arrangement onto this slide (Ctrl+V)"
-                  >
-                    <ClipboardPaste className="w-3.5 h-3.5" />
-                    Paste ({copiedOverlays.length})
-                  </button>
-                  {slides.length > 1 && (
-                    <button
-                      onClick={pasteOverlaysToAllSlides}
-                      className="py-1.5 px-2 rounded-lg text-xs font-medium bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 flex items-center justify-center gap-1 cursor-pointer"
-                      title="Paste copied text/icon arrangement onto every slide"
-                    >
-                      Paste All Slides
-                    </button>
-                  )}
-                </div>
-              )}
             </div>
           </div>
 
@@ -2682,28 +2722,6 @@ const SlideComposer = forwardRef<SlideComposerHandle>(
                   </button>
                 ))}
               </div>
-
-              {copiedOverlays.length > 0 && (
-                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-zinc-800">
-                  <button
-                    onClick={pasteOverlaysToCurrentSlide}
-                    className="py-1.5 px-2 rounded-lg text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 flex items-center justify-center gap-1.5 cursor-pointer"
-                    title="Paste copied text/icon arrangement onto this slide (Ctrl+V)"
-                  >
-                    <ClipboardPaste className="w-3.5 h-3.5" />
-                    Paste ({copiedOverlays.length})
-                  </button>
-                  {slides.length > 1 && (
-                    <button
-                      onClick={pasteOverlaysToAllSlides}
-                      className="py-1.5 px-2 rounded-lg text-xs font-medium bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 flex items-center justify-center gap-1 cursor-pointer"
-                      title="Paste copied text/icon arrangement onto every slide"
-                    >
-                      Paste All Slides
-                    </button>
-                  )}
-                </div>
-              )}
             </div>
 
             {/* Selected Layer Inspector */}
