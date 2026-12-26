@@ -20,13 +20,18 @@ import {
   savePresetToCloud,
 } from "@/lib/supabasePresets";
 
+export interface PresetLoadOptions {
+  loadImages: boolean;
+  loadOverlays: boolean;
+}
+
 interface PresetsModalProps {
   open: boolean;
   onClose: () => void;
   getCropConfig: () => SavedCropConfig;
   getComposerConfig: () => SavedComposerConfig | null;
   getThumbnail: () => Promise<string | null>;
-  onLoadPreset: (preset: PresetRecord) => void;
+  onLoadPreset: (preset: PresetRecord, options: PresetLoadOptions) => void;
 }
 
 export default function PresetsModal({
@@ -43,6 +48,8 @@ export default function PresetsModal({
   const [saving, setSaving] = useState(false);
   const [presetName, setPresetName] = useState("");
   const [includePhotos, setIncludePhotos] = useState(true);
+  const [loadImages, setLoadImages] = useState(true);
+  const [loadOverlays, setLoadOverlays] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -226,7 +233,7 @@ export default function PresetsModal({
               )}
 
               {/* Saved Presets List */}
-              <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-2.5">
                 <div className="flex items-center justify-between text-xs text-zinc-400">
                   <span className="font-medium">Saved Presets ({presets.length})</span>
                   <button
@@ -235,6 +242,36 @@ export default function PresetsModal({
                   >
                     Refresh
                   </button>
+                </div>
+
+                {/* Load Mode Toggles */}
+                <div className="bg-zinc-900/60 border border-zinc-800/90 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[11px] text-zinc-400 font-medium">
+                    When loading preset:
+                  </span>
+                  <div className="flex items-center gap-4">
+                    <label className="flex items-center gap-1.5 text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={loadImages}
+                        onChange={(e) => setLoadImages(e.target.checked)}
+                        className="accent-sky-500"
+                      />
+                      <span>With Images</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={loadOverlays}
+                        onChange={(e) => setLoadOverlays(e.target.checked)}
+                        className="accent-sky-500"
+                      />
+                      <span>With Text &amp; Icons</span>
+                    </label>
+                    <span className="text-[11px] text-emerald-400 hidden sm:inline">
+                      + Settings always applied
+                    </span>
+                  </div>
                 </div>
 
                 {showLoader ? (
@@ -285,8 +322,11 @@ export default function PresetsModal({
                           <div className="flex items-center gap-2 mt-2">
                             <button
                               onClick={() => {
-                                onLoadPreset(p);
-                                onClose();
+                                onLoadPreset(p, {
+                                  loadImages: loadImages && p.include_photos,
+                                  loadOverlays,
+                                });
+                                handleClose();
                               }}
                               className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-sky-500 hover:bg-sky-400 text-zinc-950 cursor-pointer"
                             >

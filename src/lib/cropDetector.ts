@@ -31,8 +31,7 @@ function colorDistance(a: RGB, b: RGB): number {
 }
 
 /**
- * Estimates the dominant dark UI background color by sampling the outer edges
- * (top status bar area and bottom/side margins).
+ * Estimates the dominant dark UI background color from outer status/nav zones.
  */
 function estimateUiBackground(
   data: Buffer,
@@ -53,7 +52,7 @@ function estimateUiBackground(
 
     const maxC = Math.max(r, g, b);
     const minC = Math.min(r, g, b);
-    if (maxC > 70 || maxC - minC > 18) return;
+    if (maxC > 75 || maxC - minC > 18) return;
 
     const key = `${r >> 3},${g >> 3},${b >> 3}`;
     const entry = buckets.get(key) ?? { sumR: 0, sumG: 0, sumB: 0, count: 0 };
@@ -64,9 +63,9 @@ function estimateUiBackground(
     buckets.set(key, entry);
   };
 
-  const stepX = Math.max(1, Math.floor(width / 60));
-  const topBand = Math.max(4, Math.floor(height * 0.06));
-  const bottomStart = Math.min(height - 1, Math.floor(height * 0.94));
+  const stepX = Math.max(1, Math.floor(width / 64));
+  const topBand = Math.max(4, Math.floor(height * 0.07));
+  const bottomStart = Math.min(height - 1, Math.floor(height * 0.93));
 
   for (let y = 0; y < topBand; y += 2) {
     for (let x = 0; x < width; x += stepX) samplePixel(x, y);
@@ -81,7 +80,7 @@ function estimateUiBackground(
     if (!best || entry.count > best.count) best = entry;
   }
 
-  if (!best || best.count < 8) return { r: 20, g: 20, b: 20 };
+  if (!best || best.count < 8) return { r: 24, g: 24, b: 24 };
 
   return {
     r: Math.round(best.sumR / best.count),
@@ -91,9 +90,7 @@ function estimateUiBackground(
 }
 
 /**
- * Builds a 2D per-pixel mask (1 = flat dark UI/letterbox background, 0 = content).
- * Uses BOTH color neutrality/darkness AND local gradient so dark textured photo
- * regions (e.g. dark grass, night sky, shadows) are NOT misclassified as UI chrome.
+ * 2D per-pixel mask: 1 = flat dark UI/letterbox background, 0 = photo/content.
  */
 function buildFlatUiMask(
   data: Buffer,
@@ -115,10 +112,8 @@ function buildFlatUiMask(
       const minC = Math.min(r, g, b);
       const sat = maxC - minC;
 
-      // Must be dark & low-saturation to be UI chrome / letterbox
-      if (maxC > 62 || sat > 16) continue;
+      if (maxC > 68 || sat > 16) continue;
 
-      // Local gradient check against right & bottom neighbors
       let grad = 0;
       if (x + 1 < w) {
         const rIdx = idx + channels;
@@ -135,12 +130,12 @@ function buildFlatUiMask(
           Math.abs(b - data[bIdx + 2]);
       }
 
-      const nearEstimatedBg = colorDistance({ r, g, b }, bg) <= 18;
+      const nearEstimatedBg = colorDistance({ r, g, b }, bg) <= 20;
       const nearPureBlack = maxC <= 18;
 
       if ((nearEstimatedBg || nearPureBlack) && grad <= 18) {
         mask[y * w + x] = 1;
-      } else if (maxC <= 46 && sat <= 10 && grad <= 8) {
+      } else if (maxC <= 56 && sat <= 10 && grad <= 10) {
         mask[y * w + x] = 1;
       }
     }
@@ -149,10 +144,6 @@ function buildFlatUiMask(
   return mask;
 }
 
-/**
- * Finds the longest contiguous interval [start, end) in a 1D boolean array,
- * bridging small gaps up to `maxGap`.
- */
 function findBestSegment(
   flags: Uint8Array,
   startIdx: number,
@@ -200,58 +191,65 @@ function findBestSegment(
 }
 
 /**
- * Strips outer system notification/status bar and system navigation bars
- * (bottom in portrait, left/right in landscape).
+ * Detects outer system notification/status bar and system navigation bar
+ * (top/bottom in portrait, top + left/right in landscape).
  */
 function stripSystemBars(
   mask: Uint8Array,
   w: number,
   h: number
 ): { left: number; top: number; right: number; bottom: number } {
+  const isLandscape = w > h * 1.08;
+
+  // Top status bar: scan up to 10% height
   let top = 0;
-  const maxTop = Math.floor(h * 0.11);
+  const maxTop = Math.floor(h * 0.1);
+  const minStatus = Math.floor(h * 0.025);
   for (let y = 0; y < maxTop; y++) {
     let flat = 0;
     for (let x = 0; x < w; x++) flat += mask[y * w + x];
-    if (flat / w >= 0.72) {
+    if (flat / w >= 0.7) {
       top = y + 1;
-    } else if (y > Math.floor(h * 0.02)) {
+    } else if (y >= minStatus) {
       break;
     }
   }
 
+  // Bottom navigation bar (mainly portrait, up to 9% height)
   let bottom = h;
-  const minBottom = Math.floor(h * 0.89);
+  const minBottom = Math.floor(h * (isLandscape ? 0.94 : 0.91));
+  const minNav = Math.floor(h * 0.02);
   for (let y = h - 1; y >= minBottom; y--) {
     let flat = 0;
     for (let x = 0; x < w; x++) flat += mask[y * w + x];
-    if (flat / w >= 0.78) {
+    if (flat / w >= 0.74) {
       bottom = y;
-    } else if (h - y > Math.floor(h * 0.02)) {
+    } else if (h - y >= minNav) {
       break;
     }
   }
 
+  // Left & Right system navigation / cutout margins (mainly landscape, up to 10% width)
   let left = 0;
-  const maxLeft = Math.floor(w * 0.12);
+  const maxLeft = Math.floor(w * (isLandscape ? 0.1 : 0.05));
   for (let x = 0; x < maxLeft; x++) {
     let flat = 0;
     for (let y = top; y < bottom; y++) flat += mask[y * w + x];
-    if (flat / Math.max(1, bottom - top) >= 0.8) {
+    if (flat / Math.max(1, bottom - top) >= 0.78) {
       left = x + 1;
-    } else if (x > Math.floor(w * 0.02)) {
+    } else if (x >= Math.floor(w * 0.015)) {
       break;
     }
   }
 
   let right = w;
-  const minRight = Math.floor(w * 0.88);
+  const minRight = Math.floor(w * (isLandscape ? 0.9 : 0.95));
   for (let x = w - 1; x >= minRight; x--) {
     let flat = 0;
     for (let y = top; y < bottom; y++) flat += mask[y * w + x];
-    if (flat / Math.max(1, bottom - top) >= 0.8) {
+    if (flat / Math.max(1, bottom - top) >= 0.78) {
       right = x;
-    } else if (w - x > Math.floor(w * 0.02)) {
+    } else if (w - x >= Math.floor(w * 0.015)) {
       break;
     }
   }
@@ -260,123 +258,24 @@ function stripSystemBars(
 }
 
 /**
- * Crisp 2D photo / Lightroom panel bounding box detector.
+ * Locates the dense photo bounding box inside the system-bar-stripped region.
  */
-export async function detectPhotoCrop(
-  imageBuffer: Buffer,
-  mode: CropMode = "auto",
-  knownSize?: { width: number; height: number }
-): Promise<DetectionResult> {
-  const image = sharp(imageBuffer, { sequentialRead: true }).rotate();
-  let origWidth = knownSize?.width ?? 0;
-  let origHeight = knownSize?.height ?? 0;
-  if (!origWidth || !origHeight) {
-    const metadata = await image.metadata();
-    origWidth = metadata.width ?? 0;
-    origHeight = metadata.height ?? 0;
-  }
-
-  if (origWidth < 10 || origHeight < 10) {
-    return {
-      crop: { left: 0, top: 0, width: origWidth, height: origHeight },
-      originalWidth: origWidth,
-      originalHeight: origHeight,
-      detectedBackground: { r: 20, g: 20, b: 20 },
-      confidence: "fallback",
-    };
-  }
-
-  // Analyze at ~720px max dimension for 2x faster 2D scanning while keeping ~1-2px accuracy
-  const maxDim = 720;
-  const scale = Math.min(1, maxDim / Math.max(origWidth, origHeight));
-  const w = Math.max(1, Math.round(origWidth * scale));
-  const h = Math.max(1, Math.round(origHeight * scale));
-
-  const { data, info } = await image
-    .resize(w, h, { fit: "fill", kernel: "nearest" })
-    .removeAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-
-  const channels = info.channels;
-  const bg = estimateUiBackground(data, w, h, channels);
-  const mask = buildFlatUiMask(data, w, h, channels, bg);
-  const sys = stripSystemBars(mask, w, h);
-
-  if (mode === "bars-only") {
-    const topY = sys.top > 0 ? sys.top : Math.round(h * 0.04);
-    const bottomY = sys.bottom < h ? sys.bottom : Math.round(h * 0.955);
-    const crop = scaleCropToOriginal(
-      {
-        left: sys.left,
-        top: topY,
-        width: Math.max(1, sys.right - sys.left),
-        height: Math.max(1, bottomY - topY),
-      },
-      w,
-      h,
-      origWidth,
-      origHeight
-    );
-    return {
-      crop,
-      originalWidth: origWidth,
-      originalHeight: origHeight,
-      detectedBackground: bg,
-      confidence: "medium",
-    };
-  }
-
+function findPhotoBox(
+  mask: Uint8Array,
+  w: number,
+  h: number,
+  sys: { left: number; top: number; right: number; bottom: number }
+): {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  confidence: "high" | "medium" | "fallback";
+} {
   const isLandscapeScreen = w > h * 1.08;
   const innerH = Math.max(1, sys.bottom - sys.top);
   const innerW = Math.max(1, sys.right - sys.left);
 
-  if (mode === "panel") {
-    // Crop the Lightroom Adjustment Panel (sliders/HSL/WB)
-    // In landscape, it's typically on the right side (after the photo gap).
-    // In portrait, it's typically in the bottom ~35% above the nav bar.
-    if (isLandscapeScreen) {
-      // Find columns with sparse slider content (5%..65% non-flat) in the right half
-      const colFlags = new Uint8Array(w);
-      for (let x = Math.floor(w * 0.45); x < sys.right; x++) {
-        let content = 0;
-        for (let y = sys.top; y < sys.bottom; y++) {
-          if (mask[y * w + x] === 0) content++;
-        }
-        const ratio = content / innerH;
-        if (ratio >= 0.03 && ratio <= 0.65) colFlags[x] = 1;
-      }
-      const segX = findBestSegment(
-        colFlags,
-        Math.floor(w * 0.45),
-        sys.right,
-        Math.round(w * 0.025)
-      );
-      if (segX.length >= w * 0.15) {
-        const crop = scaleCropToOriginal(
-          {
-            left: segX.start,
-            top: sys.top,
-            width: segX.length,
-            height: innerH,
-          },
-          w,
-          h,
-          origWidth,
-          origHeight
-        );
-        return {
-          crop,
-          originalWidth: origWidth,
-          originalHeight: origHeight,
-          detectedBackground: bg,
-          confidence: "high",
-        };
-      }
-    }
-  }
-
-  // "auto" mode: Crisp Photo Bounding Box Detection
   let bestLeft = sys.left;
   let bestRight = sys.right;
   let bestTop = sys.top;
@@ -384,15 +283,15 @@ export async function detectPhotoCrop(
   let confidence: "high" | "medium" | "fallback" = "high";
 
   if (isLandscapeScreen) {
-    // In landscape Lightroom, photo is a dense vertical block (high non-flat ratio)
-    // whereas the adjustment panel on the right is mostly flat dark UI (~75-90% flat).
+    // Photo in landscape has high vertical non-flat density (>= 45%),
+    // whereas slider panels on the right are mostly flat dark UI.
     const colDense = new Uint8Array(w);
     for (let x = sys.left; x < sys.right; x++) {
       let nonFlat = 0;
       for (let y = sys.top; y < sys.bottom; y++) {
         if (mask[y * w + x] === 0) nonFlat++;
       }
-      if (nonFlat / innerH >= 0.42) {
+      if (nonFlat / innerH >= 0.45) {
         colDense[x] = 1;
       }
     }
@@ -401,7 +300,7 @@ export async function detectPhotoCrop(
       colDense,
       sys.left,
       sys.right,
-      Math.max(4, Math.round(w * 0.01))
+      Math.max(4, Math.round(w * 0.012))
     );
 
     if (segX.length >= innerW * 0.18) {
@@ -411,7 +310,6 @@ export async function detectPhotoCrop(
       confidence = "medium";
     }
 
-    // Now scan rows strictly inside [bestLeft, bestRight)
     const boxW = Math.max(1, bestRight - bestLeft);
     const rowDense = new Uint8Array(h);
     for (let y = sys.top; y < sys.bottom; y++) {
@@ -435,7 +333,7 @@ export async function detectPhotoCrop(
       bestBottom = segY.end;
     }
   } else {
-    // Portrait Lightroom: top toolbar + photo in middle + bottom editing panel
+    // Portrait: top toolbar + photo in middle + bottom editing panel.
     // Photo rows have high non-flat coverage AND wide contiguous horizontal span.
     const rowDense = new Uint8Array(h);
     for (let y = sys.top; y < sys.bottom; y++) {
@@ -451,7 +349,7 @@ export async function detectPhotoCrop(
           curRun = 0;
         }
       }
-      if (nonFlat / innerW >= 0.32 && maxRun / innerW >= 0.25) {
+      if (nonFlat / innerW >= 0.34 && maxRun / innerW >= 0.28) {
         rowDense[y] = 1;
       }
     }
@@ -469,10 +367,9 @@ export async function detectPhotoCrop(
     } else {
       confidence = "fallback";
       bestTop = Math.round(h * 0.12);
-      bestBottom = Math.round(h * 0.78);
+      bestBottom = Math.round(h * 0.76);
     }
 
-    // Refine left & right strictly within [bestTop, bestBottom)
     const boxH = Math.max(1, bestBottom - bestTop);
     const colDense = new Uint8Array(w);
     for (let x = sys.left; x < sys.right; x++) {
@@ -480,7 +377,7 @@ export async function detectPhotoCrop(
       for (let y = bestTop; y < bestBottom; y++) {
         if (mask[y * w + x] === 0) nonFlat++;
       }
-      if (nonFlat / boxH >= 0.25) {
+      if (nonFlat / boxH >= 0.28) {
         colDense[x] = 1;
       }
     }
@@ -497,43 +394,242 @@ export async function detectPhotoCrop(
     }
   }
 
-  // Final crisp edge snap: trim any lingering >92% flat border rows/cols on all 4 sides
-  const snapTrim = () => {
-    while (bestTop < bestBottom - 16) {
-      let flat = 0;
-      for (let x = bestLeft; x < bestRight; x++) flat += mask[bestTop * w + x];
-      if (flat / Math.max(1, bestRight - bestLeft) > 0.9) bestTop++;
-      else break;
-    }
-    while (bestBottom > bestTop + 16) {
-      let flat = 0;
-      for (let x = bestLeft; x < bestRight; x++)
-        flat += mask[(bestBottom - 1) * w + x];
-      if (flat / Math.max(1, bestRight - bestLeft) > 0.9) bestBottom--;
-      else break;
-    }
-    while (bestLeft < bestRight - 16) {
-      let flat = 0;
-      for (let y = bestTop; y < bestBottom; y++) flat += mask[y * w + bestLeft];
-      if (flat / Math.max(1, bestBottom - bestTop) > 0.9) bestLeft++;
-      else break;
-    }
-    while (bestRight > bestLeft + 16) {
-      let flat = 0;
-      for (let y = bestTop; y < bestBottom; y++)
-        flat += mask[y * w + (bestRight - 1)];
-      if (flat / Math.max(1, bestBottom - bestTop) > 0.9) bestRight--;
-      else break;
-    }
+  // Crisp edge trim: remove lingering >88% flat border rows/cols
+  while (bestTop < bestBottom - 16) {
+    let flat = 0;
+    for (let x = bestLeft; x < bestRight; x++) flat += mask[bestTop * w + x];
+    if (flat / Math.max(1, bestRight - bestLeft) > 0.88) bestTop++;
+    else break;
+  }
+  while (bestBottom > bestTop + 16) {
+    let flat = 0;
+    for (let x = bestLeft; x < bestRight; x++)
+      flat += mask[(bestBottom - 1) * w + x];
+    if (flat / Math.max(1, bestRight - bestLeft) > 0.88) bestBottom--;
+    else break;
+  }
+  while (bestLeft < bestRight - 16) {
+    let flat = 0;
+    for (let y = bestTop; y < bestBottom; y++) flat += mask[y * w + bestLeft];
+    if (flat / Math.max(1, bestBottom - bestTop) > 0.88) bestLeft++;
+    else break;
+  }
+  while (bestRight > bestLeft + 16) {
+    let flat = 0;
+    for (let y = bestTop; y < bestBottom; y++)
+      flat += mask[y * w + (bestRight - 1)];
+    if (flat / Math.max(1, bestBottom - bestTop) > 0.88) bestRight--;
+    else break;
+  }
+
+  return {
+    left: bestLeft,
+    top: bestTop,
+    right: bestRight,
+    bottom: bestBottom,
+    confidence,
   };
-  snapTrim();
+}
+
+/**
+ * Crisp 2D photo / editor panel / system bar detector.
+ */
+export async function detectPhotoCrop(
+  imageBuffer: Buffer,
+  mode: CropMode = "auto",
+  knownSize?: { width: number; height: number }
+): Promise<DetectionResult> {
+  const image = sharp(imageBuffer, { sequentialRead: true }).rotate();
+  let origWidth = knownSize?.width ?? 0;
+  let origHeight = knownSize?.height ?? 0;
+  if (!origWidth || !origHeight) {
+    const metadata = await image.metadata();
+    origWidth = metadata.width ?? 0;
+    origHeight = metadata.height ?? 0;
+  }
+
+  if (origWidth < 10 || origHeight < 10) {
+    return {
+      crop: { left: 0, top: 0, width: origWidth, height: origHeight },
+      originalWidth: origWidth,
+      originalHeight: origHeight,
+      detectedBackground: { r: 24, g: 24, b: 24 },
+      confidence: "fallback",
+    };
+  }
+
+  const maxDim = 720;
+  const scale = Math.min(1, maxDim / Math.max(origWidth, origHeight));
+  const w = Math.max(1, Math.round(origWidth * scale));
+  const h = Math.max(1, Math.round(origHeight * scale));
+
+  const { data, info } = await image
+    .resize(w, h, { fit: "fill", kernel: "nearest" })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const channels = info.channels;
+  const bg = estimateUiBackground(data, w, h, channels);
+  const mask = buildFlatUiMask(data, w, h, channels, bg);
+  const sys = stripSystemBars(mask, w, h);
+
+  if (mode === "bars-only") {
+    const topY = sys.top > 0 ? sys.top : Math.round(h * 0.042);
+    const bottomY = sys.bottom < h ? sys.bottom : Math.round(h * 0.958);
+    const crop = scaleCropToOriginal(
+      {
+        left: sys.left,
+        top: topY,
+        width: Math.max(1, sys.right - sys.left),
+        height: Math.max(1, bottomY - topY),
+      },
+      w,
+      h,
+      origWidth,
+      origHeight
+    );
+    return {
+      crop,
+      originalWidth: origWidth,
+      originalHeight: origHeight,
+      detectedBackground: bg,
+      confidence: "medium",
+    };
+  }
+
+  const photo = findPhotoBox(mask, w, h, sys);
+  const isLandscapeScreen = w > h * 1.08;
+
+  if (mode === "panel") {
+    if (isLandscapeScreen) {
+      // Landscape: panel sits to the right (or left) of the detected photo
+      const rightSpace = sys.right - photo.right;
+      const leftSpace = photo.left - sys.left;
+      const pLeft =
+        rightSpace >= leftSpace ? Math.min(sys.right - 20, photo.right + 4) : sys.left;
+      const pRight =
+        rightSpace >= leftSpace ? sys.right : Math.max(sys.left + 20, photo.left - 4);
+
+      if (pRight - pLeft >= w * 0.14) {
+        // Trim outer pure-empty margins
+        let trimL = pLeft;
+        let trimR = pRight;
+        let trimT = sys.top;
+        let trimB = sys.bottom;
+        const pH = Math.max(1, trimB - trimT);
+        while (trimL < trimR - 20) {
+          let nonFlat = 0;
+          for (let y = trimT; y < trimB; y++) if (mask[y * w + trimL] === 0) nonFlat++;
+          if (nonFlat / pH < 0.03) trimL++;
+          else break;
+        }
+        while (trimR > trimL + 20) {
+          let nonFlat = 0;
+          for (let y = trimT; y < trimB; y++) if (mask[y * w + (trimR - 1)] === 0) nonFlat++;
+          if (nonFlat / pH < 0.03) trimR--;
+          else break;
+        }
+        const pW = Math.max(1, trimR - trimL);
+        while (trimT < trimB - 20) {
+          let nonFlat = 0;
+          for (let x = trimL; x < trimR; x++) if (mask[trimT * w + x] === 0) nonFlat++;
+          if (nonFlat / pW < 0.03) trimT++;
+          else break;
+        }
+        while (trimB > trimT + 20) {
+          let nonFlat = 0;
+          for (let x = trimL; x < trimR; x++) if (mask[(trimB - 1) * w + x] === 0) nonFlat++;
+          if (nonFlat / pW < 0.03) trimB--;
+          else break;
+        }
+
+        const crop = scaleCropToOriginal(
+          {
+            left: trimL,
+            top: trimT,
+            width: Math.max(1, trimR - trimL),
+            height: Math.max(1, trimB - trimT),
+          },
+          w,
+          h,
+          origWidth,
+          origHeight
+        );
+        return {
+          crop,
+          originalWidth: origWidth,
+          originalHeight: origHeight,
+          detectedBackground: bg,
+          confidence: "high",
+        };
+      }
+    } else {
+      // Portrait: editor slider panel sits BELOW the detected photo
+      let trimT = Math.min(sys.bottom - 20, photo.bottom + 4);
+      let trimB = sys.bottom;
+      let trimL = sys.left;
+      let trimR = sys.right;
+
+      if (trimB - trimT < h * 0.12) {
+        trimT = Math.round(h * 0.62);
+      }
+
+      const pW = Math.max(1, trimR - trimL);
+      while (trimT < trimB - 20) {
+        let nonFlat = 0;
+        for (let x = trimL; x < trimR; x++) if (mask[trimT * w + x] === 0) nonFlat++;
+        if (nonFlat / pW < 0.025) trimT++;
+        else break;
+      }
+      while (trimB > trimT + 20) {
+        let nonFlat = 0;
+        for (let x = trimL; x < trimR; x++) if (mask[(trimB - 1) * w + x] === 0) nonFlat++;
+        if (nonFlat / pW < 0.025) trimB--;
+        else break;
+      }
+      const pH = Math.max(1, trimB - trimT);
+      while (trimL < trimR - 20) {
+        let nonFlat = 0;
+        for (let y = trimT; y < trimB; y++) if (mask[y * w + trimL] === 0) nonFlat++;
+        if (nonFlat / pH < 0.025) trimL++;
+        else break;
+      }
+      while (trimR > trimL + 20) {
+        let nonFlat = 0;
+        for (let y = trimT; y < trimB; y++) if (mask[y * w + (trimR - 1)] === 0) nonFlat++;
+        if (nonFlat / pH < 0.025) trimR--;
+        else break;
+      }
+
+      const crop = scaleCropToOriginal(
+        {
+          left: trimL,
+          top: trimT,
+          width: Math.max(1, trimR - trimL),
+          height: Math.max(1, trimB - trimT),
+        },
+        w,
+        h,
+        origWidth,
+        origHeight
+      );
+      return {
+        crop,
+        originalWidth: origWidth,
+        originalHeight: origHeight,
+        detectedBackground: bg,
+        confidence: "high",
+      };
+    }
+  }
 
   const crop = scaleCropToOriginal(
     {
-      left: bestLeft,
-      top: bestTop,
-      width: Math.max(1, bestRight - bestLeft),
-      height: Math.max(1, bestBottom - bestTop),
+      left: photo.left,
+      top: photo.top,
+      width: Math.max(1, photo.right - photo.left),
+      height: Math.max(1, photo.bottom - photo.top),
     },
     w,
     h,
@@ -546,7 +642,7 @@ export async function detectPhotoCrop(
     originalWidth: origWidth,
     originalHeight: origHeight,
     detectedBackground: bg,
-    confidence,
+    confidence: photo.confidence,
   };
 }
 

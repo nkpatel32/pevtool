@@ -12,7 +12,11 @@ import {
   Mail,
   UserPlus,
 } from "lucide-react";
-import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabaseClient";
+import {
+  getSupabaseClient,
+  isSupabaseConfigured,
+  recordLoginTimestamp,
+} from "@/lib/supabaseClient";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -56,6 +60,7 @@ export default function LoginPage() {
           password,
         });
         if (signInError) throw signInError;
+        recordLoginTimestamp();
         router.push("/");
         router.refresh();
       } else {
@@ -65,6 +70,7 @@ export default function LoginPage() {
         });
         if (signUpError) throw signUpError;
         if (data.session) {
+          recordLoginTimestamp();
           router.push("/");
           router.refresh();
         } else {

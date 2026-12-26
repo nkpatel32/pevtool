@@ -34,9 +34,15 @@ import SlideComposer, {
   ComposerInputImage,
   SlideComposerHandle,
 } from "./SlideComposer";
-import PresetsModal from "./PresetsModal";
+import PresetsModal, { PresetLoadOptions } from "./PresetsModal";
 import { PresetRecord } from "@/lib/supabasePresets";
-import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabaseClient";
+import {
+  clearLoginTimestamp,
+  ensureLoginTimestamp,
+  getSupabaseClient,
+  isSessionExpired,
+  isSupabaseConfigured,
+} from "@/lib/supabaseClient";
 
 type CropMode = "auto" | "panel" | "bars-only" | "manual";
 type OutputFormat = "png" | "jpeg" | "webp";
@@ -90,7 +96,19 @@ function formatBytes(bytes?: number): string {
 
 export default function ScreenshotStudio() {
   const [items, setItems] = useState<ProcessedItem[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const selectedId = selectedIds[selectedIds.length - 1] ?? null;
+  const setSelectedId = useCallback(
+    (updater: string | null | ((prev: string | null) => string | null)) => {
+      setSelectedIds((prevIds) => {
+        const prevSingle = prevIds[prevIds.length - 1] ?? null;
+        const next =
+          typeof updater === "function" ? updater(prevSingle) : updater;
+        return next ? [next] : [];
+      });
+    },
+    []
+  );
   const [format, setFormat] = useState<OutputFormat>("png");
   const [quality, setQuality] = useState<number>(95);
   const defaultMode: CropMode = "auto";
@@ -105,6 +123,29 @@ export default function ScreenshotStudio() {
   const [dragOverItemId, setDragOverItemId] = useState<string | null>(null);
   const router = useRouter();
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!profileOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (
+        profileMenuRef.current &&
+        !profileMenuRef.current.contains(e.target as Node)
+      ) {
+        setProfileOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setProfileOpen(false);
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [profileOpen]);
   const [authChecked, setAuthChecked] = useState(false);
   const accessTokenRef = useRef<string | null>(null);
 
@@ -114,33 +155,69 @@ export default function ScreenshotStudio() {
       return;
     }
     const supabase = getSupabaseClient();
-    supabase.auth.getSession().then(({ data }) => {
+
+    const enforceMaxSession = async () => {
+      if (isSessionExpired()) {
+        clearLoginTimestamp();
+        await supabase.auth.signOut();
+        router.replace("/login");
+        return true;
+      }
+      return false;
+    };
+
+    supabase.auth.getSession().then(async ({ data }) => {
       if (!data.session) {
+        clearLoginTimestamp();
         router.replace("/login");
         return;
       }
+      if (await enforceMaxSession()) return;
+      ensureLoginTimestamp();
       accessTokenRef.current = data.session.access_token;
       setUserEmail(data.session.user?.email ?? null);
       setAuthChecked(true);
     });
+
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!session) {
+        clearLoginTimestamp();
         accessTokenRef.current = null;
         setUserEmail(null);
         setAuthChecked(false);
         router.replace("/login");
         return;
       }
+      ensureLoginTimestamp();
       accessTokenRef.current = session.access_token;
       setUserEmail(session.user?.email ?? null);
       setAuthChecked(true);
     });
-    return () => subscription.unsubscribe();
+
+    const intervalId = setInterval(() => {
+      void enforceMaxSession();
+    }, 60_000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void enforceMaxSession();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      subscription.unsubscribe();
+      clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [router]);
 
   const composerRef = useRef<SlideComposerHandle>(null);
+  const [cropAspectLock, setCropAspectLock] = useState<
+    "free" | "4:5" | "1:1" | "16:9"
+  >("free");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const overlayImgRef = useRef<HTMLImageElement>(null);
@@ -271,7 +348,7 @@ export default function ScreenshotStudio() {
         3
       );
     },
-    [defaultMode, format, processItemOnServer, quality]
+    [defaultMode, format, processItemOnServer, quality, setSelectedId]
   );
 
   // Support Ctrl+V paste of screenshots
@@ -304,7 +381,7 @@ export default function ScreenshotStudio() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isFullscreen, items, selectedItem?.id]);
+  }, [isFullscreen, items, selectedItem?.id, setSelectedId]);
 
   const handleModeChange = (mode: CropMode) => {
     if (!selectedItem) return;
@@ -383,18 +460,94 @@ export default function ScreenshotStudio() {
       const bottom = cur.top + cur.height;
 
       let next = { ...cur };
+      const ratioMap: Record<"4:5" | "1:1" | "16:9", number> = {
+        "4:5": 4 / 5,
+        "1:1": 1,
+        "16:9": 16 / 9,
+      };
+      const lockedRatio =
+        cropAspectLock !== "free" ? ratioMap[cropAspectLock] : null;
+
       if (dragEdgeRef.current === "top") {
         const newTop = Math.min(bottom - 20, Math.max(0, Math.round(relY)));
-        next = { ...cur, top: newTop, height: bottom - newTop };
+        const newH = bottom - newTop;
+        if (lockedRatio) {
+          const newW = Math.min(
+            selectedItem.originalWidth,
+            Math.max(20, Math.round(newH * lockedRatio))
+          );
+          const centerX = cur.left + cur.width / 2;
+          const newLeft = Math.max(
+            0,
+            Math.min(
+              selectedItem.originalWidth - newW,
+              Math.round(centerX - newW / 2)
+            )
+          );
+          next = { left: newLeft, top: newTop, width: newW, height: newH };
+        } else {
+          next = { ...cur, top: newTop, height: newH };
+        }
       } else if (dragEdgeRef.current === "bottom") {
         const newBottom = Math.max(cur.top + 20, Math.min(selectedItem.originalHeight, Math.round(relY)));
-        next = { ...cur, height: newBottom - cur.top };
+        const newH = newBottom - cur.top;
+        if (lockedRatio) {
+          const newW = Math.min(
+            selectedItem.originalWidth,
+            Math.max(20, Math.round(newH * lockedRatio))
+          );
+          const centerX = cur.left + cur.width / 2;
+          const newLeft = Math.max(
+            0,
+            Math.min(
+              selectedItem.originalWidth - newW,
+              Math.round(centerX - newW / 2)
+            )
+          );
+          next = { ...cur, left: newLeft, width: newW, height: newH };
+        } else {
+          next = { ...cur, height: newH };
+        }
       } else if (dragEdgeRef.current === "left") {
         const newLeft = Math.min(right - 20, Math.max(0, Math.round(relX)));
-        next = { ...cur, left: newLeft, width: right - newLeft };
+        const newW = right - newLeft;
+        if (lockedRatio) {
+          const newH = Math.min(
+            selectedItem.originalHeight,
+            Math.max(20, Math.round(newW / lockedRatio))
+          );
+          const centerY = cur.top + cur.height / 2;
+          const newTop = Math.max(
+            0,
+            Math.min(
+              selectedItem.originalHeight - newH,
+              Math.round(centerY - newH / 2)
+            )
+          );
+          next = { left: newLeft, top: newTop, width: newW, height: newH };
+        } else {
+          next = { ...cur, left: newLeft, width: newW };
+        }
       } else if (dragEdgeRef.current === "right") {
         const newRight = Math.max(cur.left + 20, Math.min(selectedItem.originalWidth, Math.round(relX)));
-        next = { ...cur, width: newRight - cur.left };
+        const newW = newRight - cur.left;
+        if (lockedRatio) {
+          const newH = Math.min(
+            selectedItem.originalHeight,
+            Math.max(20, Math.round(newW / lockedRatio))
+          );
+          const centerY = cur.top + cur.height / 2;
+          const newTop = Math.max(
+            0,
+            Math.min(
+              selectedItem.originalHeight - newH,
+              Math.round(centerY - newH / 2)
+            )
+          );
+          next = { ...cur, top: newTop, width: newW, height: newH };
+        } else {
+          next = { ...cur, width: newW };
+        }
       }
 
       updateManualCrop(next, false);
@@ -421,7 +574,7 @@ export default function ScreenshotStudio() {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
     };
-  }, [format, processItemOnServer, quality, selectedItem, updateManualCrop]);
+  }, [cropAspectLock, format, processItemOnServer, quality, selectedItem, updateManualCrop]);
 
   const handleReprocessAll = (newFmt = format, newQual = quality) => {
     void runWithConcurrency(
@@ -645,20 +798,48 @@ export default function ScreenshotStudio() {
               Presets
             </button>
             {userEmail ? (
-              <button
-                onClick={() => {
-                  if (isSupabaseConfigured()) {
-                    void getSupabaseClient().auth.signOut();
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition cursor-pointer"
-                title={`Signed in as ${userEmail} — Click to Sign Out`}
-              >
-                <span className="max-w-[110px] truncate hidden md:inline">
-                  {userEmail}
-                </span>
-                <LogOut className="w-3.5 h-3.5 text-zinc-400" />
-              </button>
+              <div ref={profileMenuRef} className="relative">
+                <button
+                  onClick={() => setProfileOpen((v) => !v)}
+                  className="w-8 h-8 rounded-full bg-gradient-to-br from-sky-500/25 to-emerald-500/25 hover:from-sky-500/35 hover:to-emerald-500/35 border border-sky-500/40 text-sky-200 text-xs font-semibold flex items-center justify-center transition cursor-pointer"
+                  title={`Account: ${userEmail}`}
+                  aria-label="Account profile"
+                >
+                  {userEmail.charAt(0).toUpperCase()}
+                </button>
+                {profileOpen && (
+                  <div className="absolute right-0 mt-2 w-64 rounded-xl bg-[#12141a] border border-zinc-800 shadow-2xl p-3 z-50 flex flex-col gap-2.5">
+                    <div className="flex items-center gap-2.5 pb-2.5 border-b border-zinc-800">
+                      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-sky-500/25 to-emerald-500/25 border border-sky-500/40 text-sky-200 text-xs font-semibold flex items-center justify-center shrink-0">
+                        {userEmail.charAt(0).toUpperCase()}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[10px] uppercase tracking-wider text-zinc-500">
+                          Signed in as
+                        </div>
+                        <div
+                          className="text-xs font-medium text-zinc-200 truncate"
+                          title={userEmail}
+                        >
+                          {userEmail}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => {
+                        setProfileOpen(false);
+                        if (isSupabaseConfigured()) {
+                          void getSupabaseClient().auth.signOut();
+                        }
+                      }}
+                      className="w-full py-1.5 px-2.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-red-500/15 border border-zinc-800 hover:border-red-500/40 text-zinc-200 hover:text-red-300 flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      Sign Out
+                    </button>
+                  </div>
+                )}
+              </div>
             ) : (
               <Link
                 href="/login"
@@ -788,13 +969,23 @@ export default function ScreenshotStudio() {
                 <aside className="w-full lg:w-44 shrink-0 bg-[#12141a] border border-zinc-800/90 rounded-2xl p-2 flex lg:flex-col gap-2 overflow-x-auto lg:overflow-x-hidden lg:overflow-y-auto">
                   <div className="hidden lg:flex items-center justify-between px-1.5 py-1 text-[11px] font-medium text-zinc-400 shrink-0">
                     <span>Screenshots</span>
-                    <span className="text-zinc-500">{items.length}</span>
+                    <span className="text-zinc-500">
+                      {selectedIds.length > 1
+                        ? `${selectedIds.length} sel / ${items.length}`
+                        : items.length}
+                    </span>
                   </div>
                   {items.map((item, idx) => {
-                    const active = item.id === selectedItem?.id;
-                    const isDragged = draggedItemId === item.id;
+                    const isSelected =
+                      selectedIds.includes(item.id) ||
+                      (selectedIds.length === 0 && item.id === selectedItem?.id);
+                    const draggingGroup =
+                      draggedItemId !== null &&
+                      (selectedIds.includes(draggedItemId)
+                        ? selectedIds.includes(item.id)
+                        : draggedItemId === item.id);
                     const isDragTarget =
-                      dragOverItemId === item.id && draggedItemId !== item.id;
+                      dragOverItemId === item.id && !draggingGroup;
                     return (
                       <div
                         key={item.id}
@@ -821,19 +1012,38 @@ export default function ScreenshotStudio() {
                           const fromId =
                             draggedItemId || e.dataTransfer.getData("text/plain");
                           if (fromId && fromId !== item.id) {
-                            setItems((prev) => {
-                              const fromIdx = prev.findIndex(
-                                (p) => p.id === fromId
-                              );
-                              const toIdx = prev.findIndex(
-                                (p) => p.id === item.id
-                              );
-                              if (fromIdx === -1 || toIdx === -1) return prev;
-                              const next = [...prev];
-                              const [moved] = next.splice(fromIdx, 1);
-                              next.splice(toIdx, 0, moved);
-                              return next;
-                            });
+                            const movingIds = selectedIds.includes(fromId)
+                              ? selectedIds
+                              : [fromId];
+                            if (!movingIds.includes(item.id)) {
+                              setItems((prev) => {
+                                const fromOrigIdx = prev.findIndex(
+                                  (p) => p.id === fromId
+                                );
+                                const toOrigIdx = prev.findIndex(
+                                  (p) => p.id === item.id
+                                );
+                                if (fromOrigIdx === -1 || toOrigIdx === -1)
+                                  return prev;
+                                const movingSet = new Set(movingIds);
+                                const movedItems = prev.filter((p) =>
+                                  movingSet.has(p.id)
+                                );
+                                const remaining = prev.filter(
+                                  (p) => !movingSet.has(p.id)
+                                );
+                                const dropIdx = remaining.findIndex(
+                                  (p) => p.id === item.id
+                                );
+                                if (dropIdx === -1) return prev;
+                                const insertAt =
+                                  fromOrigIdx < toOrigIdx
+                                    ? dropIdx + 1
+                                    : dropIdx;
+                                remaining.splice(insertAt, 0, ...movedItems);
+                                return remaining;
+                              });
+                            }
                           }
                           setDraggedItemId(null);
                           setDragOverItemId(null);
@@ -842,17 +1052,36 @@ export default function ScreenshotStudio() {
                           setDraggedItemId(null);
                           setDragOverItemId(null);
                         }}
-                        onClick={() => setSelectedId(item.id)}
+                        onClick={(e) => {
+                          if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                            setSelectedIds((prev) => {
+                              const base =
+                                prev.length > 0
+                                  ? prev
+                                  : selectedItem
+                                    ? [selectedItem.id]
+                                    : [];
+                              if (base.includes(item.id)) {
+                                return base.length > 1
+                                  ? base.filter((id) => id !== item.id)
+                                  : base;
+                              }
+                              return [...base, item.id];
+                            });
+                          } else {
+                            setSelectedId(item.id);
+                          }
+                        }}
                         className={`group relative shrink-0 w-24 lg:w-full h-24 rounded-xl overflow-hidden border transition cursor-grab active:cursor-grabbing ${
-                          isDragged
+                          draggingGroup
                             ? "opacity-45 scale-95 border-zinc-600"
                             : isDragTarget
                               ? "border-amber-400 ring-2 ring-amber-400/60 scale-[0.98]"
-                              : active
+                              : isSelected
                                 ? "border-sky-500 ring-2 ring-sky-500/30"
                                 : "border-zinc-800 hover:border-zinc-700"
                         }`}
-                        title="Drag to reorder"
+                        title="Ctrl+Click to select multiple · Drag to reorder"
                       >
                         <img
                           src={item.processedUrl ?? item.originalUrl}
@@ -919,7 +1148,55 @@ export default function ScreenshotStudio() {
                       </button>
                     </div>
 
-                    <div className="flex items-center gap-3 text-xs text-zinc-400">
+                    <div className="flex items-center gap-2.5 flex-wrap text-xs text-zinc-400">
+                      <div className="inline-flex items-center gap-0.5 bg-zinc-900 border border-zinc-800 rounded-lg p-0.5">
+                        {(["free", "4:5", "1:1", "16:9"] as const).map((ratioKey) => (
+                          <button
+                            key={ratioKey}
+                            onClick={() => {
+                              setCropAspectLock(ratioKey);
+                              if (
+                                ratioKey !== "free" &&
+                                selectedItem.crop &&
+                                selectedItem.originalWidth > 0
+                              ) {
+                                const rMap = { "4:5": 4 / 5, "1:1": 1, "16:9": 16 / 9 };
+                                const r = rMap[ratioKey];
+                                const cur = selectedItem.crop;
+                                let w = cur.width;
+                                let h = Math.round(w / r);
+                                if (h > selectedItem.originalHeight) {
+                                  h = selectedItem.originalHeight;
+                                  w = Math.round(h * r);
+                                }
+                                if (w > selectedItem.originalWidth) {
+                                  w = selectedItem.originalWidth;
+                                  h = Math.round(w / r);
+                                }
+                                const cx = cur.left + cur.width / 2;
+                                const cy = cur.top + cur.height / 2;
+                                const left = Math.max(
+                                  0,
+                                  Math.min(selectedItem.originalWidth - w, Math.round(cx - w / 2))
+                                );
+                                const top = Math.max(
+                                  0,
+                                  Math.min(selectedItem.originalHeight - h, Math.round(cy - h / 2))
+                                );
+                                updateManualCrop({ left, top, width: w, height: h }, true);
+                              }
+                            }}
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition cursor-pointer ${
+                              cropAspectLock === ratioKey
+                                ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
+                                : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+                            }`}
+                            title={`Crop aspect lock: ${ratioKey === "free" ? "Freeform" : ratioKey}`}
+                          >
+                            {ratioKey === "free" ? "Free" : ratioKey}
+                          </button>
+                        ))}
+                      </div>
                       {selectedItem.originalWidth > 0 && (
                         <span>
                           Original:{" "}
@@ -1080,9 +1357,9 @@ export default function ScreenshotStudio() {
                 </div>
 
                 {/* Right Control Panel */}
-                <div className="w-full lg:w-80 xl:w-[340px] shrink-0 min-h-0 lg:overflow-y-auto flex flex-col gap-3 pr-0.5">
+                <div className="w-full lg:w-80 xl:w-[340px] shrink-0 min-h-0 lg:overflow-y-auto flex flex-col gap-2 pr-0.5">
                   {/* Detection Mode */}
-                  <div className="bg-[#12141a] border border-zinc-800/90 rounded-2xl p-3.5 flex flex-col gap-2.5">
+                  <div className="bg-[#12141a] border border-zinc-800/90 rounded-2xl p-3 flex flex-col gap-2">
                     <div className="flex items-center justify-between">
                       <h3 className="text-sm font-semibold text-white">
                         Removal Mode
@@ -1106,10 +1383,10 @@ export default function ScreenshotStudio() {
                       )}
                     </div>
 
-                    <div className="grid grid-cols-1 gap-2">
+                    <div className="grid grid-cols-1 gap-1.5">
                       <button
                         onClick={() => handleModeChange("auto")}
-                        className={`text-left px-3 py-2.5 rounded-xl border transition cursor-pointer ${
+                        className={`text-left px-2.5 py-2 rounded-xl border transition cursor-pointer ${
                           selectedItem.mode === "auto"
                             ? "border-sky-500 bg-sky-500/10 text-white"
                             : "border-zinc-800 bg-zinc-900/60 text-zinc-300 hover:border-zinc-700"
@@ -1119,14 +1396,14 @@ export default function ScreenshotStudio() {
                           <Sparkles className="w-3.5 h-3.5 text-sky-400" />
                           Smart Auto-Detect (Photo)
                         </div>
-                        <div className="text-[11px] text-zinc-400 mt-0.5">
+                        <div className="text-[11px] text-zinc-400 mt-0.5 leading-tight">
                           Removes notification bar, editor toolbars, nav bar &amp; dark borders
                         </div>
                       </button>
 
                       <button
                         onClick={() => handleModeChange("panel")}
-                        className={`text-left px-3 py-2.5 rounded-xl border transition cursor-pointer ${
+                        className={`text-left px-2.5 py-2 rounded-xl border transition cursor-pointer ${
                           selectedItem.mode === "panel"
                             ? "border-sky-500 bg-sky-500/10 text-white"
                             : "border-zinc-800 bg-zinc-900/60 text-zinc-300 hover:border-zinc-700"
@@ -1136,14 +1413,14 @@ export default function ScreenshotStudio() {
                           <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
                           Editor Panel (Sliders)
                         </div>
-                        <div className="text-[11px] text-zinc-400 mt-0.5">
+                        <div className="text-[11px] text-zinc-400 mt-0.5 leading-tight">
                           Crops only the Hue/Saturation/Exposure adjustment panel
                         </div>
                       </button>
 
                       <button
                         onClick={() => handleModeChange("bars-only")}
-                        className={`text-left px-3 py-2.5 rounded-xl border transition cursor-pointer ${
+                        className={`text-left px-2.5 py-2 rounded-xl border transition cursor-pointer ${
                           selectedItem.mode === "bars-only"
                             ? "border-sky-500 bg-sky-500/10 text-white"
                             : "border-zinc-800 bg-zinc-900/60 text-zinc-300 hover:border-zinc-700"
@@ -1152,7 +1429,7 @@ export default function ScreenshotStudio() {
                         <div className="text-xs font-semibold">
                           System Bars Only
                         </div>
-                        <div className="text-[11px] text-zinc-400 mt-0.5">
+                        <div className="text-[11px] text-zinc-400 mt-0.5 leading-tight">
                           Strips only top notification bar &amp; bottom system navigation bar
                         </div>
                       </button>
@@ -1161,7 +1438,7 @@ export default function ScreenshotStudio() {
 
                   {/* Fine-Tune Edges */}
                   {selectedItem.crop && selectedItem.originalHeight > 0 && (
-                    <div className="bg-[#12141a] border border-zinc-800/90 rounded-2xl p-4 flex flex-col gap-3">
+                    <div className="bg-[#12141a] border border-zinc-800/90 rounded-2xl p-3 flex flex-col gap-2">
                       <div className="flex items-center justify-between">
                         <h3 className="text-sm font-semibold text-white">
                           Fine-Tune Trim (px)
@@ -1175,7 +1452,7 @@ export default function ScreenshotStudio() {
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-3">
+                      <div className="grid grid-cols-2 gap-2">
                         <label className="flex flex-col gap-1">
                           <span className="text-[11px] text-zinc-400">
                             Top Removed (px)
@@ -1306,14 +1583,14 @@ export default function ScreenshotStudio() {
                           Apply Copied Crop to All ({items.length})
                         </button>
                       )}
-                      <p className="text-[11px] text-zinc-500">
+                      <p className="text-[11px] text-zinc-500 hidden xl:block">
                         Tip: Drag the blue handles directly on the Crop Overlay preview.
                       </p>
                     </div>
                   )}
 
                   {/* Export Settings */}
-                  <div className="bg-[#12141a] border border-zinc-800/90 rounded-2xl p-4 flex flex-col gap-3">
+                  <div className="bg-[#12141a] border border-zinc-800/90 rounded-2xl p-3 flex flex-col gap-2">
                     <h3 className="text-sm font-semibold text-white">
                       Export Format
                     </h3>
@@ -1362,7 +1639,7 @@ export default function ScreenshotStudio() {
                         !selectedItem.processedUrl ||
                         selectedItem.status === "processing"
                       }
-                      className="mt-1 w-full py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-zinc-950 font-semibold text-sm flex items-center justify-center gap-2 transition shadow-lg shadow-sky-500/20 cursor-pointer"
+                      className="mt-0.5 w-full py-2 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-zinc-950 font-semibold text-sm flex items-center justify-center gap-2 transition shadow-lg shadow-sky-500/20 cursor-pointer"
                     >
                       <Download className="w-4 h-4" />
                       Download Clean Photo
@@ -1522,7 +1799,7 @@ export default function ScreenshotStudio() {
         getThumbnail={async () =>
           (await composerRef.current?.renderThumbnail()) ?? null
         }
-        onLoadPreset={(preset: PresetRecord) => {
+        onLoadPreset={(preset: PresetRecord, options: PresetLoadOptions) => {
           if (preset.crop_config) {
             const nextFmt =
               preset.crop_config.format === "jpeg" ||
@@ -1537,7 +1814,7 @@ export default function ScreenshotStudio() {
               setCopiedCrop(preset.crop_config.copiedCrop);
             }
             if (
-              preset.include_photos &&
+              options.loadImages &&
               preset.crop_config.cropItems &&
               preset.crop_config.cropItems.length > 0
             ) {
@@ -1563,7 +1840,7 @@ export default function ScreenshotStudio() {
           if (preset.composer_config) {
             composerRef.current?.applyPresetState(
               preset.composer_config,
-              preset.include_photos
+              options
             );
             setAppTab("compose");
           }

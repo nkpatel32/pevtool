@@ -38,6 +38,7 @@ export interface SavedComposerSlide {
   id: string;
   layers: Array<Record<string, unknown>>;
   bgColor: string;
+  bgGradient?: string | null;
   bgImageSrc: string | null;
   bgBlur: number;
   bgDim: number;
