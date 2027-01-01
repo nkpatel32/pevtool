@@ -94,6 +94,44 @@ function formatBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+const MAX_UPLOAD_BYTES = 3.5 * 1024 * 1024;
+
+async function compressFileForUpload(file: File): Promise<File> {
+  if (file.size <= MAX_UPLOAD_BYTES) return file;
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = objectUrl;
+    });
+    const maxDim = 3600;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.drawImage(img, 0, 0, w, h);
+
+    for (const q of [0.92, 0.85, 0.75]) {
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/jpeg", q)
+      );
+      if (blob && (blob.size <= MAX_UPLOAD_BYTES || q === 0.75)) {
+        const baseName = file.name.replace(/\.[^.]+$/, "") || "screenshot";
+        return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+      }
+    }
+    return file;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export default function ScreenshotStudio() {
   const [items, setItems] = useState<ProcessedItem[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -257,6 +295,7 @@ export default function ScreenshotStudio() {
             });
           }
         }
+        uploadFile = await compressFileForUpload(uploadFile);
 
         const fd = new FormData();
         fd.append("file", uploadFile);
@@ -275,9 +314,20 @@ export default function ScreenshotStudio() {
           body: fd,
         });
 
-        const data = await res.json();
+        const rawText = await res.text();
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let data: any = {};
+        try {
+          data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          throw new Error(
+            res.status === 413
+              ? "Image is too large for server upload (over 4.5 MB)."
+              : rawText || `Server error (${res.status})`
+          );
+        }
         if (!res.ok) {
-          throw new Error(data.error || "Processing failed");
+          throw new Error(data.error || `Processing failed (${res.status})`);
         }
 
         setItems((prev) =>
